@@ -517,13 +517,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const scheduleReconnect = useCallback(() => {
     if (manualCloseRef.current || !mountedRef.current) return;
     const attempt = reconnectAttemptRef.current;
-    if (attempt >= 6) {
-      setStatus("offline");
-      return;
-    }
     reconnectAttemptRef.current = attempt + 1;
-    setStatus("reconnecting");
-    const delay = Math.min(800 * 2 ** attempt, 8_000);
+    setStatus(attempt >= 6 ? "offline" : "reconnecting");
+    // Never give up while the page is open: cap the backoff and keep probing so
+    // a server restart, laptop wake, or temporary network loss self-heals.
+    const delay = Math.min(800 * 2 ** Math.min(attempt, 4), 8_000);
     const timer = window.setTimeout(() => {
       reconnectTimerRef.current = null;
       connectInternal();
@@ -587,7 +585,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (event.code === 4001) {
-        setStatus("offline");
+        // The server closes unauthenticated sockets after AUTH_TIMEOUT_MS.
+        // Reconnect so an idle sign-in screen is ready when the user submits.
+        setStatus("reconnecting");
+        scheduleReconnect();
         return;
       }
       setStatus("reconnecting");

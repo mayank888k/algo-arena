@@ -77,7 +77,8 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   maxPayloadBytes: 32 * 1024,
   maxJsonMessageBytes: MAX_MESSAGE_BYTES,
   heartbeatIntervalMs: 30_000,
-  authTimeoutMs: 10_000,
+  /** An unauthenticated socket is closed after this deadline (bounded resource use). */
+  authTimeoutMs: 60_000,
   reconnectGraceMs: 30_000,
   sessionTtlMs: SESSION_TTL_MS,
   roomIdleTimeoutMs: 30 * MINUTE,
@@ -189,6 +190,13 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       DEFAULT_SERVER_CONFIG.trustProxyHops,
       1,
       10,
+    ),
+    authTimeoutMs: intFromEnv(
+      env,
+      "AUTH_TIMEOUT_MS",
+      DEFAULT_SERVER_CONFIG.authTimeoutMs,
+      1_000,
+      600_000,
     ),
     matchCountdownMs: intFromEnv(
       env,

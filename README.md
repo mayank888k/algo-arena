@@ -80,6 +80,7 @@ backpressure, HTTP hardening headers, and lifecycle leak checks (169 tests at th
 | `LOG_LEVEL`                 | server  | `debug` / `info` / `warn` / `error` / `silent`                |
 | `CLIENT_ORIGIN`             | server  | Comma-separated origin allowlist (empty = any)                |
 | `MAX_CONNECTIONS`           | server  | Global socket cap (default 1000)                              |
+| `AUTH_TIMEOUT_MS`           | server  | Close unauthenticated sockets after this (default 60000)      |
 | `MAX_CONNECTIONS_PER_IP`    | server  | Sockets per client IP, 0 disables (default 50)                |
 | `MAX_BUFFERED_BYTES`        | server  | Slow-consumer outbound buffer, 0 disables (default 1048576)   |
 | `TRUST_PROXY`               | server  | Honor `X-Forwarded-For`; only behind a trusted proxy          |
@@ -125,7 +126,8 @@ Operational guarantees implemented in Phase 1:
 - Authoritative room membership, host election, and 6-character codes (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`).
 - Disconnect keeps a seat for **30s**; reconnecting with the session token restores it.
 - A newer socket for the same session replaces the old one (old socket closes with code `4002`).
-- Unauthenticated sockets close after 10s (code `4001`).
+- Unauthenticated sockets close after 60s (code `4001`, `AUTH_TIMEOUT_MS`); the client reconnects so an
+  idle sign-in screen stays ready.
 - Per-connection message bursts, per-IP auth attempts, and per-session room create/join caps.
 - 8 KB JSON limit (32 KB frame limit), heartbeat pings, stale-lobby cleanup every 30s.
 - `roomState.revision` is monotonic so clients can discard out-of-order snapshots.
@@ -254,6 +256,9 @@ Connection-level defenses live in [`server.ts`](packages/server/src/server.ts),
   `JWT_SECRET`, `CLIENT_ORIGIN`, or `MONGODB_URI`.
 - **Process lifecycle:** `SIGINT`/`SIGTERM` drain writes and close the server behind a 10s force-exit
   guard; `unhandledRejection`/`uncaughtException` log a short message and shut down gracefully.
+- **Client recovery:** capped 8s reconnect attempts continue while the page is open (server restarts,
+  laptop wake, network blips), and an auth-timeout close (`4001`) reconnects instead of parking the
+  sign-in screen as "offline".
 - **Bounded caches:** the leaderboard's personal-rank cache is capped (500 entries, oldest evicted),
   on top of the existing 45s page window.
 - **Leak checks:** tests assert rooms, matches, sessions (TTL sweep), and sockets return to baseline
