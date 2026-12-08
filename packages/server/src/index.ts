@@ -1,24 +1,44 @@
-import { createServer } from "node:http";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
-import { GAME_NAME, PROTOCOL_VERSION } from "@algo-arena/shared";
+import { GAME_NAME } from "@algo-arena/shared";
 
-/**
- * Phase 0 placeholder: a health endpoint only. Phase 1 replaces this with the
- * authoritative WebSocket server (same HTTP server, upgraded on /ws).
- */
-const port = Number(process.env.PORT ?? 8080);
+import { loadServerConfig } from "./config.js";
+import { createGameServer } from "./server.js";
 
-const server = createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, game: GAME_NAME, protocol: PROTOCOL_VERSION }));
-    return;
+function loadEnvFiles(): void {
+  if (typeof process.loadEnvFile !== "function") return;
+  const candidates = [resolve(process.cwd(), ".env"), resolve(process.cwd(), "../../.env")];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue;
+    try {
+      process.loadEnvFile(candidate);
+    } catch {
+      // A malformed .env should not stop the server; missing vars fall back to defaults.
+    }
   }
+}
 
-  res.writeHead(404, { "content-type": "application/json" });
-  res.end(JSON.stringify({ ok: false, error: "not_found" }));
+loadEnvFiles();
+
+const config = loadServerConfig(process.env);
+const game = createGameServer(config);
+const port = await game.listen();
+
+game.logger.info("startup", { game: GAME_NAME, port });
+
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  game.logger.info("shutdown_requested", { signal });
+  await game.close();
+  process.exit(0);
+}
+
+process.once("SIGINT", () => {
+  void shutdown("SIGINT");
 });
-
-server.listen(port, () => {
-  console.log(`${GAME_NAME} server listening on http://localhost:${port} (protocol v${PROTOCOL_VERSION})`);
+process.once("SIGTERM", () => {
+  void shutdown("SIGTERM");
 });

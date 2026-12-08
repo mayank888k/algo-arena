@@ -1,0 +1,28 @@
+import { createGameServer } from "../../src/server.js";
+import type { GameServer, GameServerOverrides } from "../../src/server.js";
+
+export interface TestServer {
+  game: GameServer;
+  port: number;
+  url: string;
+  httpUrl: string;
+}
+
+/** Ephemeral test server with noisy/timing-sensitive features dialed down. */
+export async function startTestServer(overrides: GameServerOverrides = {}): Promise<TestServer> {
+  const game = createGameServer({
+    host: "127.0.0.1",
+    port: 0,
+    logLevel: "silent",
+    heartbeatIntervalMs: 60_000,
+    cleanupIntervalMs: 60_000,
+    ...overrides,
+  });
+  const port = await game.listen();
+  return {
+    game,
+    port,
+    url: `ws://127.0.0.1:${port}/ws`,
+    httpUrl: `http://127.0.0.1:${port}`,
+  };
+}

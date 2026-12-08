@@ -1,0 +1,120 @@
+import { MAX_MESSAGE_BYTES, SESSION_TTL_MS } from "@algo-arena/shared";
+
+export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
+
+export interface RateLimitConfig {
+  /** Per-connection burst for all client messages. */
+  messageBurst: number;
+  messageRefillPerMs: number;
+  /** Auth attempts per IP. */
+  authBurst: number;
+  authRefillPerMs: number;
+  /** Rooms a session may create (including quickMatch-created rooms). */
+  createRoomBurst: number;
+  createRoomRefillPerMs: number;
+  /** Rooms a session may join. */
+  joinRoomBurst: number;
+  joinRoomRefillPerMs: number;
+}
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  wsPath: string;
+  /** Empty means "allow any origin" (local dev). Set CLIENT_ORIGIN in production. */
+  clientOrigins: string[];
+  maxConnections: number;
+  /** ws library hard limit; our JSON limit below is lower and friendlier. */
+  maxPayloadBytes: number;
+  maxJsonMessageBytes: number;
+  heartbeatIntervalMs: number;
+  authTimeoutMs: number;
+  reconnectGraceMs: number;
+  sessionTtlMs: number;
+  roomIdleTimeoutMs: number;
+  cleanupIntervalMs: number;
+  logLevel: LogLevel;
+  rateLimits: RateLimitConfig;
+}
+
+const MINUTE = 60_000;
+
+export const DEFAULT_SERVER_CONFIG: ServerConfig = {
+  host: "0.0.0.0",
+  port: 8080,
+  wsPath: "/ws",
+  clientOrigins: [],
+  maxConnections: 1_000,
+  maxPayloadBytes: 32 * 1024,
+  maxJsonMessageBytes: MAX_MESSAGE_BYTES,
+  heartbeatIntervalMs: 30_000,
+  authTimeoutMs: 10_000,
+  reconnectGraceMs: 30_000,
+  sessionTtlMs: SESSION_TTL_MS,
+  roomIdleTimeoutMs: 30 * MINUTE,
+  cleanupIntervalMs: 30_000,
+  logLevel: "info",
+  rateLimits: {
+    messageBurst: 40,
+    messageRefillPerMs: 25 / 1_000,
+    authBurst: 10,
+    authRefillPerMs: 10 / MINUTE,
+    createRoomBurst: 5,
+    createRoomRefillPerMs: 5 / MINUTE,
+    joinRoomBurst: 30,
+    joinRoomRefillPerMs: 30 / MINUTE,
+  },
+};
+
+function intFromEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const raw = env[key];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return fallback;
+  return parsed;
+}
+
+function logLevelFromEnv(env: NodeJS.ProcessEnv): LogLevel {
+  const raw = env.LOG_LEVEL?.trim().toLowerCase();
+  if (raw === "debug" || raw === "info" || raw === "warn" || raw === "error" || raw === "silent") {
+    return raw;
+  }
+  return DEFAULT_SERVER_CONFIG.logLevel;
+}
+
+export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const origins = (env.CLIENT_ORIGIN ?? "")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter((origin) => origin.length > 0);
+
+  const wsPathRaw = env.WS_PATH?.trim() || DEFAULT_SERVER_CONFIG.wsPath;
+  const wsPath = wsPathRaw.startsWith("/") ? wsPathRaw : `/${wsPathRaw}`;
+
+  return {
+    ...DEFAULT_SERVER_CONFIG,
+    host: env.HOST?.trim() || DEFAULT_SERVER_CONFIG.host,
+    port: intFromEnv(env, "PORT", DEFAULT_SERVER_CONFIG.port, 0, 65_535),
+    wsPath,
+    clientOrigins: origins,
+    logLevel: logLevelFromEnv(env),
+  };
+}
+
+/** Merge partial overrides (used heavily by tests) including nested rate limits. */
+export function resolveServerConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
+  return {
+    ...DEFAULT_SERVER_CONFIG,
+    ...overrides,
+    rateLimits: {
+      ...DEFAULT_SERVER_CONFIG.rateLimits,
+      ...overrides.rateLimits,
+    },
+  };
+}
