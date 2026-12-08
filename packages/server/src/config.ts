@@ -24,6 +24,17 @@ export interface ServerConfig {
   /** Empty means "allow any origin" (local dev). Set CLIENT_ORIGIN in production. */
   clientOrigins: string[];
   maxConnections: number;
+  /** Simultaneous sockets allowed per client IP. 0 disables the per-IP cap. */
+  maxConnectionsPerIp: number;
+  /** Outbound bytes queued to one socket before it is dropped as a slow consumer. 0 disables. */
+  maxBufferedBytes: number;
+  /**
+   * Trust `X-Forwarded-For`. Enable only behind a proxy you control; otherwise a
+   * client can spoof its address and dodge per-IP limits.
+   */
+  trustProxy: boolean;
+  /** Number of trusted reverse proxies in front of the server (1 for most PaaS). */
+  trustProxyHops: number;
   /** ws library hard limit; our JSON limit below is lower and friendlier. */
   maxPayloadBytes: number;
   maxJsonMessageBytes: number;
@@ -59,6 +70,10 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   wsPath: "/ws",
   clientOrigins: [],
   maxConnections: 1_000,
+  maxConnectionsPerIp: 50,
+  maxBufferedBytes: 1024 * 1024,
+  trustProxy: false,
+  trustProxyHops: 1,
   maxPayloadBytes: 32 * 1024,
   maxJsonMessageBytes: MAX_MESSAGE_BYTES,
   heartbeatIntervalMs: 30_000,
@@ -115,6 +130,14 @@ function nullableIntFromEnv(
   return parsed;
 }
 
+function boolFromEnv(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
+  const raw = env[key]?.trim().toLowerCase();
+  if (raw === undefined || raw === "") return fallback;
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  return fallback;
+}
+
 function logLevelFromEnv(env: NodeJS.ProcessEnv): LogLevel {
   const raw = env.LOG_LEVEL?.trim().toLowerCase();
   if (raw === "debug" || raw === "info" || raw === "warn" || raw === "error" || raw === "silent") {
@@ -138,6 +161,35 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     port: intFromEnv(env, "PORT", DEFAULT_SERVER_CONFIG.port, 0, 65_535),
     wsPath,
     clientOrigins: origins,
+    maxConnections: intFromEnv(
+      env,
+      "MAX_CONNECTIONS",
+      DEFAULT_SERVER_CONFIG.maxConnections,
+      1,
+      100_000,
+    ),
+    maxConnectionsPerIp: intFromEnv(
+      env,
+      "MAX_CONNECTIONS_PER_IP",
+      DEFAULT_SERVER_CONFIG.maxConnectionsPerIp,
+      0,
+      10_000,
+    ),
+    maxBufferedBytes: intFromEnv(
+      env,
+      "MAX_BUFFERED_BYTES",
+      DEFAULT_SERVER_CONFIG.maxBufferedBytes,
+      0,
+      64 * 1024 * 1024,
+    ),
+    trustProxy: boolFromEnv(env, "TRUST_PROXY", DEFAULT_SERVER_CONFIG.trustProxy),
+    trustProxyHops: intFromEnv(
+      env,
+      "TRUST_PROXY_HOPS",
+      DEFAULT_SERVER_CONFIG.trustProxyHops,
+      1,
+      10,
+    ),
     matchCountdownMs: intFromEnv(
       env,
       "MATCH_COUNTDOWN_MS",

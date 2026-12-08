@@ -4,8 +4,8 @@ A real-time, 4-player multiplayer game that teaches Data Structures & Algorithms
 players **perform** algorithms — not answer quizzes. Every puzzle is generated from a seed,
 every move is validated by an authoritative server, and every mistake comes with an explanation.
 
-> **Status:** Phase 6 (modern real-time React client) complete. Built in phases; see
-> [Roadmap](#roadmap).
+> **Status:** Phase 7 (hardening: connection limits, backpressure, load test, leak checks) complete.
+> Built in phases; see [Roadmap](#roadmap).
 
 ---
 
@@ -60,14 +60,15 @@ npm run dev               # shared watcher + WS server + Vite client
 | `npm run test:watch`   | Vitest in watch mode                       |
 | `npm run typecheck`    | Strict TypeScript checks for every package |
 | `npm run lint`         | ESLint (flat config)                       |
+| `npm run loadtest`     | Dependency-free WebSocket load test        |
 | `npm run format`       | Prettier write                             |
 | `npm run format:check` | Verify formatting without writing          |
 
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, auth/reconnect,
 lobby flows, host transfer, rate limits, health, room cleanup, all five round engines, accounts and
-JWT resume, Elo math, persistence, leaderboard caching/rank, and complete live matches (156 tests at
-the end of Phase 5).
+JWT resume, Elo math, persistence, leaderboard caching/rank, complete live matches, connection caps,
+backpressure, HTTP hardening headers, and lifecycle leak checks (169 tests at the end of Phase 7).
 
 ## Environment variables
 
@@ -78,6 +79,11 @@ the end of Phase 5).
 | `WS_PATH`                   | server  | WebSocket upgrade path (default `/ws`)                        |
 | `LOG_LEVEL`                 | server  | `debug` / `info` / `warn` / `error` / `silent`                |
 | `CLIENT_ORIGIN`             | server  | Comma-separated origin allowlist (empty = any)                |
+| `MAX_CONNECTIONS`           | server  | Global socket cap (default 1000)                              |
+| `MAX_CONNECTIONS_PER_IP`    | server  | Sockets per client IP, 0 disables (default 50)                |
+| `MAX_BUFFERED_BYTES`        | server  | Slow-consumer outbound buffer, 0 disables (default 1048576)   |
+| `TRUST_PROXY`               | server  | Honor `X-Forwarded-For`; only behind a trusted proxy          |
+| `TRUST_PROXY_HOPS`          | server  | Trusted proxy count for XFF, 1–10 (default 1)                 |
 | `JWT_SECRET`                | server  | HMAC secret for session tokens (empty = ephemeral dev secret) |
 | `MONGODB_URI`               | server  | Atlas connection string (empty = memory-only)                 |
 | `MONGODB_DB`                | server  | Database name (default `algo_arena`)                          |
@@ -227,6 +233,48 @@ contexts, authenticated four guests, created and joined a room, readied all four
 full `maze → stack → tree → dp → sort → results` sequence with **no console errors**. Round timers were
 shortened with `MATCH_*_MS` env vars for that run. Client unit tests are not added yet.
 
+## Hardening (Phase 7)
+
+Connection-level defenses live in [`server.ts`](packages/server/src/server.ts),
+[`connection.ts`](packages/server/src/connection.ts), and
+[`config.ts`](packages/server/src/config.ts), and are covered by `limits.test.ts`,
+`connection.test.ts`, and `lifecycle.test.ts`.
+
+- **Per-IP sockets:** at most `MAX_CONNECTIONS_PER_IP` (default 50) simultaneous sockets per address;
+  excess upgrades get HTTP `429` with `Retry-After: 30`, while the global cap (`MAX_CONNECTIONS`,
+  default 1000) returns `503`. Set `TRUST_PROXY=true` behind a proxy so `X-Forwarded-For` is honored;
+  the right-most hop is used, and `TRUST_PROXY_HOPS` (default 1) sets how many proxies to skip so a
+  client-supplied left value cannot spoof its address.
+- **Slow consumers:** if a socket already has `MAX_BUFFERED_BYTES` (default 1 MiB) queued, it is
+  terminated instead of buffering more, so one unresponsive client cannot grow server memory.
+- **HTTP surface:** `headersTimeout` 10s, `requestTimeout` 15s, `keepAliveTimeout` 5s; every response
+  carries `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer`,
+  and a restrictive `permissions-policy`. `/health` reports the active limits and counters.
+- **Startup warnings:** in production a single `insecure_config` warning names (never prints) missing
+  `JWT_SECRET`, `CLIENT_ORIGIN`, or `MONGODB_URI`.
+- **Process lifecycle:** `SIGINT`/`SIGTERM` drain writes and close the server behind a 10s force-exit
+  guard; `unhandledRejection`/`uncaughtException` log a short message and shut down gracefully.
+- **Bounded caches:** the leaderboard's personal-rank cache is capped (500 entries, oldest evicted),
+  on top of the existing 45s page window.
+- **Leak checks:** tests assert rooms, matches, sessions (TTL sweep), and sockets return to baseline
+  after lobbies and matches close.
+- **Load test:** `npm run loadtest -- <url> <clients> <duration>`. Each virtual client presents a
+  distinct `X-Forwarded-For`, so start the server with `TRUST_PROXY=true` locally. The script reports
+  connect/auth/room/RTT percentiles, server error codes, and re-reads `/health` to confirm zero leaked
+  sockets. (`node scripts/load.mjs --help` lists flags and env fallbacks.)
+
+Verification at the end of Phase 7: `format:check`, `lint`, `typecheck`, `npm run build`, and all **169**
+tests are green. Two local loopback runs against the built server with memory-only persistence:
+
+| Clients | Rooms | Duration | Requests | Throughput | RTT p50/p95/p99     | Failures | Errors | Health after |
+| ------- | ----- | -------- | -------- | ---------- | ------------------- | -------- | ------ | ------------ |
+| 40      | 10    | 8s       | 1,280    | 150 req/s  | 0.1 / 5.3 / 13.8 ms | 0        | 0      | all zero     |
+| 100     | 25    | 8s       | 3,100    | 362 req/s  | 0.1 / 7.8 / 17.2 ms | 0        | 0      | all zero     |
+
+Both runs authenticated every client, filled every room, and returned `/health` to
+`connections=0 rooms=0 matches=0`, so sockets and rooms were released. These numbers are a loopback
+baseline, not a production capacity claim; Atlas writes were not exercised.
+
 ## Round engines (Phase 2)
 
 Each round is a pure, seeded engine in [`packages/server/src/rounds`](packages/server/src/rounds):
@@ -258,7 +306,7 @@ seeds, solutions, traces, and dependency maps never leave the server.
 | 4     | Atlas, auth, Elo, end-of-match writes                                  | ✅     |
 | 5     | Cached leaderboards and rank                                           | ✅     |
 | 6     | React client, live round visuals, post-match results                   | ✅     |
-| 7     | Hardening: rate limits, load test, leak checks                         | ⬜     |
+| 7     | Hardening: rate limits, load test, leak checks                         | ✅     |
 | 8     | Deployment (Netlify Server + Atlas) and smoke test                     | ⬜     |
 | 9     | Final report                                                           | ⬜     |
 

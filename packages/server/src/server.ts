@@ -64,11 +64,23 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function clientIp(req: IncomingMessage): string {
+function clientIp(req: IncomingMessage, trustProxy: boolean, hops: number): string {
   // Rate limiting only; spoofing this header cannot corrupt game state.
-  const forwarded = headerValue(req.headers["x-forwarded-for"]);
-  const first = forwarded?.split(",")[0]?.trim();
-  return first || req.socket.remoteAddress || "unknown";
+  if (trustProxy) {
+    const forwarded = headerValue(req.headers["x-forwarded-for"]);
+    if (forwarded) {
+      const parts = forwarded
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (parts.length > 0) {
+        // The right-most hop is the address appended by the proxy closest to us.
+        const index = Math.max(0, parts.length - Math.max(1, hops));
+        return parts[index] ?? parts[parts.length - 1] ?? "unknown";
+      }
+    }
+  }
+  return req.socket.remoteAddress || "unknown";
 }
 
 function rawDataToBuffer(data: RawData): Buffer {
@@ -112,10 +124,22 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
   });
 
   const httpServer = createServer(handleHttpRequest);
+  // Tight defaults: slowloris-style clients cannot pin a socket for minutes.
+  httpServer.headersTimeout = 10_000;
+  httpServer.requestTimeout = 15_000;
+  httpServer.keepAliveTimeout = 5_000;
   const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxPayloadBytes });
   const sockets = new Set<Connection>();
   const connections = new Map<string, Connection>();
+  const connectionsByIp = new Map<string, number>();
   const pendingWrites = new Set<Promise<void>>();
+
+  function releaseIp(ip: string): void {
+    const count = connectionsByIp.get(ip);
+    if (count === undefined) return;
+    if (count <= 1) connectionsByIp.delete(ip);
+    else connectionsByIp.set(ip, count - 1);
+  }
 
   const authLimiter = new KeyedRateLimiter({
     capacity: config.rateLimits.authBurst,
@@ -278,7 +302,15 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     res.end(JSON.stringify(body));
   }
 
+  function applySecurityHeaders(res: ServerResponse): void {
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("x-frame-options", "DENY");
+    res.setHeader("referrer-policy", "no-referrer");
+    res.setHeader("permissions-policy", "camera=(), microphone=(), geolocation=()");
+  }
+
   function handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
+    applySecurityHeaders(res);
     applyCors(req, res);
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -298,6 +330,11 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
         matches: matchManager.stats(),
         sessions: sessions.size,
         connections: sockets.size,
+        limits: {
+          maxConnections: config.maxConnections,
+          maxConnectionsPerIp: config.maxConnectionsPerIp,
+          maxBufferedBytes: config.maxBufferedBytes,
+        },
         leaderboard: leaderboard.stats(),
       });
       return;
@@ -333,15 +370,32 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       socket.destroy();
       return;
     }
+    const ip = clientIp(req, config.trustProxy, config.trustProxyHops);
+    if (
+      config.maxConnectionsPerIp > 0 &&
+      (connectionsByIp.get(ip) ?? 0) >= config.maxConnectionsPerIp
+    ) {
+      socket.write(
+        "HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nRetry-After: 30\r\nContent-Length: 0\r\n\r\n",
+      );
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
   });
 
   wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
+    const ip = clientIp(req, config.trustProxy, config.trustProxyHops);
+    connectionsByIp.set(ip, (connectionsByIp.get(ip) ?? 0) + 1);
     const conn = new Connection(ws, {
-      ip: clientIp(req),
+      ip,
       rateLimits: config.rateLimits,
+      maxBufferedBytes: config.maxBufferedBytes,
+      onSlowConsumer(connection) {
+        logger.warn("slow_consumer_disconnected", { connectionId: connection.id });
+      },
     });
     sockets.add(conn);
 
@@ -376,6 +430,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     ws.on("close", () => {
       conn.clearAuthTimer();
       sockets.delete(conn);
+      releaseIp(conn.ip);
       if (conn.superseded) return;
       const userId = conn.session?.userId;
       if (!userId) return;
@@ -757,7 +812,27 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
   let closed = false;
   let persistenceReady = false;
 
+  /**
+   * Loud in production, quiet locally. Names only: never log secret values,
+   * connection strings, or anything derived from them.
+   */
+  function warnOnUnsafeDefaults(): void {
+    const missing: string[] = [];
+    if (!config.jwtSecret) missing.push("JWT_SECRET");
+    if (config.clientOrigins.length === 0) missing.push("CLIENT_ORIGIN");
+    if (!config.mongodbUri) missing.push("MONGODB_URI");
+    if (missing.length === 0) return;
+    const production = process.env.NODE_ENV === "production";
+    const fields = {
+      settings: missing.join(","),
+      environment: production ? "production" : "development",
+    };
+    if (production) logger.warn("insecure_config", fields);
+    else logger.debug("insecure_config", fields);
+  }
+
   async function listen(port: number = config.port): Promise<number> {
+    warnOnUnsafeDefaults();
     if (!persistenceReady) {
       await persistence.init();
       persistenceReady = true;
@@ -798,6 +873,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     for (const conn of [...sockets]) conn.terminate();
     sockets.clear();
     connections.clear();
+    connectionsByIp.clear();
 
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());

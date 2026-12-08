@@ -17,6 +17,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc -b packages/shared packages/server && npm run typecheck -w @algo-arena/client",
     "lint": "eslint .",
+    "loadtest": "node scripts/load.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

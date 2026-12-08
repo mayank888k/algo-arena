@@ -8,6 +8,21 @@ export interface TestServer {
   httpUrl: string;
 }
 
+/** Poll until a condition holds; used by lifecycle/leak tests to observe async close paths. */
+export async function waitFor(
+  predicate: () => boolean,
+  label = "condition",
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  if (predicate()) return;
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
 /** Ephemeral test server with noisy/timing-sensitive features dialed down. */
 export async function startTestServer(overrides: GameServerOverrides = {}): Promise<TestServer> {
   const game = createGameServer({

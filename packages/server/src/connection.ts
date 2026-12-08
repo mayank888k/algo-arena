@@ -11,6 +11,10 @@ import type { Session } from "./sessionStore.js";
 export interface ConnectionOptions {
   ip: string;
   rateLimits: RateLimitConfig;
+  /** Outbound buffer ceiling in bytes; at or above it the socket is dropped. 0 disables. */
+  maxBufferedBytes?: number;
+  /** Called once when the socket is dropped for being a slow consumer. */
+  onSlowConsumer?: (connection: Connection) => void;
 }
 
 export interface SendErrorOptions {
@@ -38,12 +42,17 @@ export class Connection {
   readonly joinRoomBucket: TokenBucket;
 
   private authTimer: NodeJS.Timeout | null = null;
+  private readonly maxBufferedBytes: number;
+  private readonly onSlowConsumer: ((connection: Connection) => void) | undefined;
+  private droppedForBackpressure = false;
 
   constructor(
     readonly socket: WebSocket,
     options: ConnectionOptions,
   ) {
     this.ip = options.ip;
+    this.maxBufferedBytes = options.maxBufferedBytes ?? 0;
+    this.onSlowConsumer = options.onSlowConsumer;
     const limits = options.rateLimits;
     this.messageBucket = new TokenBucket({
       capacity: limits.messageBurst,
@@ -82,6 +91,19 @@ export class Connection {
 
   send(message: ServerMessage): boolean {
     if (!this.isOpen) return false;
+    if (
+      !this.droppedForBackpressure &&
+      this.maxBufferedBytes > 0 &&
+      this.socket.bufferedAmount >= this.maxBufferedBytes
+    ) {
+      // The client is not draining its socket. Terminate rather than queue more
+      // data: an unresponsive peer must not grow server memory without bound.
+      this.droppedForBackpressure = true;
+      this.terminate();
+      this.onSlowConsumer?.(this);
+      return false;
+    }
+    if (this.droppedForBackpressure) return false;
     try {
       this.socket.send(JSON.stringify(message));
       return true;

@@ -213,6 +213,49 @@ describe("LeaderboardService", () => {
     const recovered = await service.get();
     expect(recovered.refreshedAt).toBe(now);
   });
+
+  it("bounds the cache of personal ranks outside the top page", async () => {
+    const memory = new MemoryPersistence();
+    for (const [userId, name] of [
+      ["u_ada", "Ada"],
+      ["u_grace", "Grace"],
+      ["u_linus", "Linus"],
+      ["u_alan", "Alan"],
+    ] as const) {
+      await addUser(memory, userId, name);
+    }
+    await seedRatings(memory, [
+      { userId: "u_ada", rating: 1_500, win: true },
+      { userId: "u_grace", rating: 1_400 },
+      { userId: "u_linus", rating: 1_300 },
+      { userId: "u_alan", rating: 1_200 },
+    ]);
+
+    const now = 1_000_000;
+    const service = new LeaderboardService({
+      persistence: memory,
+      logger,
+      refreshMs: 45_000,
+      size: 1,
+      outsideRankLimit: 2,
+      now: () => now,
+    });
+
+    const page = await service.get();
+    expect(await service.standingFor("u_grace", page)).toMatchObject({ rating: 1_400 });
+    expect(await service.standingFor("u_linus", page)).toMatchObject({ rating: 1_300 });
+    expect(service.stats().outsideRanks).toBe(2);
+
+    // Third lookup evicts the oldest cached rank, keeping memory bounded.
+    expect(await service.standingFor("u_alan", page)).toMatchObject({ rating: 1_200 });
+    expect(service.stats().outsideRanks).toBe(2);
+
+    // Grace was evicted, so a new lookup sees the updated database value even
+    // while the page itself is still inside its refresh window.
+    await seedRatings(memory, [{ userId: "u_grace", rating: 1_950, win: true }]);
+    expect(await service.standingFor("u_grace", page)).toMatchObject({ rating: 1_950 });
+    expect(service.stats().outsideRanks).toBe(2);
+  });
 });
 
 const clients: TestClient[] = [];

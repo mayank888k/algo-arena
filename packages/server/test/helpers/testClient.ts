@@ -15,6 +15,7 @@ interface Waiter {
 
 export interface TestClientOptions {
   origin?: string;
+  headers?: Record<string, string>;
   connectTimeoutMs?: number;
 }
 
@@ -68,7 +69,15 @@ export class TestClient {
 
   static connect(url: string, options: TestClientOptions = {}): Promise<TestClient> {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(url, options.origin ? { origin: options.origin } : undefined);
+      const ws = new WebSocket(
+        url,
+        options.origin || options.headers
+          ? {
+              ...(options.origin ? { origin: options.origin } : {}),
+              ...(options.headers ? { headers: options.headers } : {}),
+            }
+          : undefined,
+      );
       const timer = setTimeout(() => {
         ws.terminate();
         reject(new Error(`Timed out connecting to ${url}`));

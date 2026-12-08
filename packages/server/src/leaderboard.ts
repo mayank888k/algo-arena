@@ -17,6 +17,8 @@ export interface LeaderboardServiceOptions {
   refreshMs?: number;
   size?: number;
   now?: () => number;
+  /** Hard cap on cached personal ranks outside the top page (oldest evicted first). */
+  outsideRankLimit?: number;
 }
 
 function toEntry(user: UserRecord, rank: number): LeaderboardEntry {
@@ -42,6 +44,7 @@ export class LeaderboardService {
   private readonly refreshMs: number;
   private readonly size: number;
   private readonly now: () => number;
+  private readonly outsideRankLimit: number;
 
   private snapshot: LeaderboardSnapshot | null = null;
   private refreshing: Promise<LeaderboardSnapshot> | null = null;
@@ -59,6 +62,7 @@ export class LeaderboardService {
     this.refreshMs = Math.max(1, options.refreshMs ?? LEADERBOARD_REFRESH_MS);
     this.size = Math.max(1, options.size ?? LEADERBOARD_SIZE);
     this.now = options.now ?? Date.now;
+    this.outsideRankLimit = Math.max(1, options.outsideRankLimit ?? 500);
   }
 
   /** Starts the background refresh. Loading is lazy so the first request sees fresh data. */
@@ -77,10 +81,11 @@ export class LeaderboardService {
   }
 
   /** Cache diagnostics for /health; never includes player data. */
-  stats(): { entries: number; refreshedAt: number } {
+  stats(): { entries: number; refreshedAt: number; outsideRanks: number } {
     return {
       entries: this.snapshot?.entries.length ?? 0,
       refreshedAt: this.snapshot?.refreshedAt ?? 0,
+      outsideRanks: this.outsideRanks.size,
     };
   }
 
@@ -136,7 +141,7 @@ export class LeaderboardService {
       const standing = await this.persistence.getUserStanding(userId);
       if (!standing) return null;
       const entry = toEntry(standing.user, standing.rank);
-      this.outsideRanks.set(userId, entry);
+      this.cacheOutsideRank(userId, entry);
       return entry;
     } catch (error) {
       // A failed personal-rank lookup should not hide the cached board.
@@ -144,6 +149,16 @@ export class LeaderboardService {
         error: error instanceof Error ? error.message : "unknown",
       });
       return null;
+    }
+  }
+
+  private cacheOutsideRank(userId: string, entry: LeaderboardEntry): void {
+    this.outsideRanks.set(userId, entry);
+    // Map preserves insertion order, so the first key is the oldest entry.
+    while (this.outsideRanks.size > this.outsideRankLimit) {
+      const oldest = this.outsideRanks.keys().next().value;
+      if (oldest === undefined) break;
+      this.outsideRanks.delete(oldest);
     }
   }
 
