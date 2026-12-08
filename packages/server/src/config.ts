@@ -39,6 +39,12 @@ export interface ServerConfig {
   matchRoundEndMs: number;
   /** Test/tuning override for every round's time limit. Null uses the engine default. */
   matchRoundTimeLimitMs: number | null;
+  /** HS256 signing secret. Empty means "generate an ephemeral secret" (dev only). */
+  jwtSecret: string;
+  /** Atlas connection string. Empty runs the in-memory persistence fallback. */
+  mongodbUri: string;
+  mongodbDbName: string;
+  bcryptRounds: number;
   logLevel: LogLevel;
   rateLimits: RateLimitConfig;
 }
@@ -62,6 +68,10 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   matchCountdownMs: 3_000,
   matchRoundEndMs: 4_000,
   matchRoundTimeLimitMs: null,
+  jwtSecret: "",
+  mongodbUri: "",
+  mongodbDbName: "algo_arena",
+  bcryptRounds: 10,
   logLevel: "info",
   rateLimits: {
     messageBurst: 40,
@@ -140,6 +150,10 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       60_000,
     ),
     matchRoundTimeLimitMs: nullableIntFromEnv(env, "MATCH_ROUND_TIME_LIMIT_MS", 1_000, 600_000),
+    jwtSecret: env.JWT_SECRET?.trim() ?? "",
+    mongodbUri: env.MONGODB_URI?.trim() ?? "",
+    mongodbDbName: env.MONGODB_DB?.trim() || DEFAULT_SERVER_CONFIG.mongodbDbName,
+    bcryptRounds: intFromEnv(env, "BCRYPT_ROUNDS", DEFAULT_SERVER_CONFIG.bcryptRounds, 4, 15),
     logLevel: logLevelFromEnv(env),
   };
 }

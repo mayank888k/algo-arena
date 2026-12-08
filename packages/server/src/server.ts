@@ -1,5 +1,8 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
+
+import bcrypt from "bcryptjs";
 
 import {
   GAME_NAME,
@@ -21,13 +24,18 @@ import { Connection } from "./connection.js";
 import { createLogger } from "./log.js";
 import type { Logger } from "./log.js";
 import { MatchManager } from "./matchManager.js";
+import type { MatchCompletion } from "./matchManager.js";
+import { sanitizeDisplayName } from "./names.js";
+import { createPersistence, DuplicateEmailError } from "./persistence.js";
+import type { MatchRecord, Persistence, RatingUpdate } from "./persistence.js";
 import { KeyedRateLimiter } from "./rateLimiter.js";
-import { isAllReady, snapshotRoom } from "./room.js";
+import { DEFAULT_RATING, isAllReady, snapshotRoom } from "./room.js";
 import type { Room } from "./room.js";
 import { RoomManager } from "./roomManager.js";
 import type { Identity, RoomClosedReason } from "./roomManager.js";
 import { SessionStore } from "./sessionStore.js";
-import type { Session } from "./sessionStore.js";
+import type { Session, SessionPrincipal } from "./sessionStore.js";
+import { TokenService } from "./token.js";
 
 export interface GameServer {
   readonly httpServer: HttpServer;
@@ -35,15 +43,19 @@ export interface GameServer {
   readonly roomManager: RoomManager;
   readonly matchManager: MatchManager;
   readonly sessions: SessionStore;
+  readonly persistence: Persistence;
   readonly logger: Logger;
   readonly config: ServerConfig;
   listen(port?: number): Promise<number>;
   close(): Promise<void>;
+  /** Resolve once every in-flight match write has finished (used by tests/shutdown). */
+  flushWrites(): Promise<void>;
   get connectionCount(): number;
 }
 
 export interface GameServerOverrides extends Partial<ServerConfig> {
   logger?: Logger;
+  persistence?: Persistence;
 }
 
 function headerValue(value: string | string[] | undefined): string | undefined {
@@ -63,17 +75,40 @@ function rawDataToBuffer(data: RawData): Buffer {
   return Buffer.from(data);
 }
 
+/** Minimum password length enforced by the server (schema allows up to 72 bytes). */
+const MIN_PASSWORD_LENGTH = 8;
+
 /** Creates the authoritative HTTP + WS server without listening. */
 export function createGameServer(overrides: GameServerOverrides = {}): GameServer {
-  const { logger: providedLogger, ...configOverrides } = overrides;
+  const {
+    logger: providedLogger,
+    persistence: providedPersistence,
+    ...configOverrides
+  } = overrides;
   const config = resolveServerConfig(configOverrides);
   const logger = providedLogger ?? createLogger(config.logLevel);
 
+  const persistence =
+    providedPersistence ??
+    createPersistence({
+      mongodbUri: config.mongodbUri,
+      mongodbDbName: config.mongodbDbName,
+    });
+  const tokenService = new TokenService({
+    // An ephemeral dev secret keeps local runs working; production sets JWT_SECRET.
+    secret: config.jwtSecret || randomBytes(48).toString("hex"),
+    ttlMs: config.sessionTtlMs,
+  });
+  const sessions = new SessionStore({
+    ttlMs: config.sessionTtlMs,
+    tokenIssuer: (principal) => tokenService.sign(principal),
+  });
+
   const httpServer = createServer(handleHttpRequest);
   const wss = new WebSocketServer({ noServer: true, maxPayload: config.maxPayloadBytes });
-  const sessions = new SessionStore({ ttlMs: config.sessionTtlMs });
   const sockets = new Set<Connection>();
   const connections = new Map<string, Connection>();
+  const pendingWrites = new Set<Promise<void>>();
 
   const authLimiter = new KeyedRateLimiter({
     capacity: config.rateLimits.authBurst,
@@ -99,6 +134,9 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       },
       roomChanged(room) {
         broadcastRoomState(room);
+      },
+      onMatchComplete(result) {
+        persistMatch(result);
       },
     },
   );
@@ -145,6 +183,64 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
 
   function sendRoomState(conn: Connection, room: Room | null): void {
     conn.send(roomStateMessage(room));
+  }
+
+  /**
+   * Persist one finished match: one match insert plus one ratings bulkWrite.
+   * Registered accounts only — guests appear in match history but keep no rating.
+   */
+  function persistMatch(result: MatchCompletion): void {
+    // Keep registered sessions in step so a follow-up match uses the new rating.
+    for (const player of result.players) {
+      if (player.isGuest) continue;
+      const session = sessions.getByUserId(player.userId);
+      if (session) session.rating = player.ratingAfter;
+    }
+
+    const ratingUpdates: RatingUpdate[] = result.players
+      .filter((player) => !player.isGuest)
+      .map((player) => ({
+        userId: player.userId,
+        rating: player.ratingAfter,
+        win: player.placement === 1,
+        updatedAt: result.endedAt,
+      }));
+
+    const match: MatchRecord = {
+      matchId: `${result.roomCode}-${result.startedAt}-${randomUUID()}`,
+      roomCode: result.roomCode,
+      startedAt: result.startedAt,
+      endedAt: result.endedAt,
+      rounds: result.rounds.map((round) => ({ ...round })),
+      players: result.players.map((player) => ({
+        userId: player.userId,
+        name: player.name,
+        isGuest: player.isGuest,
+        score: player.score,
+        placement: player.placement,
+        ratingBefore: player.ratingBefore,
+        ratingAfter: player.ratingAfter,
+        delta: player.delta,
+      })),
+    };
+
+    const write = persistence
+      .recordMatch(match, ratingUpdates)
+      .catch((error: unknown) => {
+        logger.error("match_persist_failed", {
+          code: result.roomCode,
+          error: error instanceof Error ? error.message : "unknown",
+        });
+      })
+      .then(() => undefined);
+    pendingWrites.add(write);
+    void write.finally(() => pendingWrites.delete(write));
+  }
+
+  async function flushWrites(): Promise<void> {
+    while (pendingWrites.size > 0) {
+      await Promise.allSettled([...pendingWrites]);
+    }
   }
 
   function isOriginAllowed(origin: string | undefined): boolean {
@@ -326,15 +422,19 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     const requestId = message.requestId;
 
     if (message.type === "auth") {
-      handleAuth(conn, message, requestId);
+      void handleAuth(conn, message, requestId);
       return;
     }
 
     const session = conn.session;
     if (!session) {
-      conn.sendError("not_authenticated", "Authenticate before sending game messages.", {
-        requestId,
-      });
+      conn.sendError(
+        "not_authenticated",
+        conn.authPending
+          ? "Authentication is still in progress."
+          : "Authenticate before sending game messages.",
+        { requestId },
+      );
       return;
     }
     const identity = identityOf(session);
@@ -408,41 +508,68 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     }
   }
 
-  function handleAuth(
-    conn: Connection,
-    message: Extract<ClientMessage, { type: "auth" }>,
-    requestId: string | undefined,
-  ): void {
-    if (!authLimiter.tryTake(conn.ip)) {
-      conn.sendError("rate_limited", "Too many authentication attempts. Try again shortly.", {
-        requestId,
-      });
-      return;
-    }
-    if (conn.session) {
-      conn.sendError("already_authenticated", "This connection is already authenticated.", {
-        requestId,
-      });
-      return;
-    }
+  /** Resume from the in-memory registry first, then a verified JWT (survives restarts). */
+  async function resumeSession(token: string): Promise<Session | null> {
+    const existing = sessions.resume(token);
+    if (existing) return existing;
 
-    let session: Session;
-    if (message.token) {
-      const resumed = sessions.resume(message.token);
-      if (!resumed) {
-        conn.sendError("session_expired", "This session has expired. Sign in again.", {
-          requestId,
-        });
-        return;
-      }
-      session = resumed;
-    } else if (message.name) {
-      session = sessions.createGuest(message.name);
-    } else {
-      conn.sendError("auth_failed", "Provide a session token or a guest name.", { requestId });
-      return;
+    const principal: SessionPrincipal | null = tokenService.verify(token);
+    if (!principal) return null;
+    if (principal.isGuest) {
+      return sessions.createForPrincipal({ ...principal, rating: DEFAULT_RATING });
     }
+    // Accounts are authoritative in the database; never trust the token's name/rating.
+    const user = await persistence.findUserById(principal.userId);
+    if (!user) return null;
+    return sessions.createForPrincipal({
+      userId: user.userId,
+      name: user.name,
+      isGuest: false,
+      rating: user.rating,
+    });
+  }
 
+  async function registerAccount(
+    email: string,
+    name: string,
+    password: string,
+  ): Promise<Session | null> {
+    const displayName = sanitizeDisplayName(name);
+    const passwordHash = await bcrypt.hash(password, config.bcryptRounds);
+    try {
+      const user = await persistence.createUser({
+        userId: `u_${randomUUID()}`,
+        email,
+        name: displayName,
+        passwordHash,
+        rating: DEFAULT_RATING,
+      });
+      return sessions.createForPrincipal({
+        userId: user.userId,
+        name: user.name,
+        isGuest: false,
+        rating: user.rating,
+      });
+    } catch (error) {
+      if (error instanceof DuplicateEmailError) return null;
+      throw error;
+    }
+  }
+
+  async function loginAccount(email: string, password: string): Promise<Session | null> {
+    const user = await persistence.findUserByEmail(email);
+    if (!user || user.isGuest || !user.passwordHash) return null;
+    const matches = await bcrypt.compare(password, user.passwordHash);
+    if (!matches) return null;
+    return sessions.createForPrincipal({
+      userId: user.userId,
+      name: user.name,
+      isGuest: false,
+      rating: user.rating,
+    });
+  }
+
+  function completeAuth(conn: Connection, session: Session): void {
     const previous = connections.get(session.userId);
     connections.set(session.userId, conn);
     if (previous && previous !== conn) {
@@ -459,6 +586,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
         id: session.userId,
         name: session.name,
         isGuest: session.isGuest,
+        rating: session.rating,
       },
       expiresAt: session.expiresAt,
     });
@@ -468,8 +596,95 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     if (room) matchManager.resume(room, session.userId);
   }
 
+  async function handleAuth(
+    conn: Connection,
+    message: Extract<ClientMessage, { type: "auth" }>,
+    requestId: string | undefined,
+  ): Promise<void> {
+    if (!authLimiter.tryTake(conn.ip)) {
+      conn.sendError("rate_limited", "Too many authentication attempts. Try again shortly.", {
+        requestId,
+      });
+      return;
+    }
+    if (conn.session) {
+      conn.sendError("already_authenticated", "This connection is already authenticated.", {
+        requestId,
+      });
+      return;
+    }
+    if (conn.authPending) {
+      conn.sendError("auth_failed", "Authentication is already in progress.", { requestId });
+      return;
+    }
+
+    conn.authPending = true;
+    try {
+      const wantsAccount = message.email !== undefined || message.password !== undefined;
+      if (wantsAccount && !(message.email && message.password)) {
+        conn.sendError("auth_failed", "Provide both an email and a password.", { requestId });
+        return;
+      }
+
+      let session: Session | null;
+      if (message.token) {
+        session = await resumeSession(message.token);
+        if (!session) {
+          conn.sendError("session_expired", "This session has expired. Sign in again.", {
+            requestId,
+          });
+          return;
+        }
+      } else if (message.email && message.password) {
+        if (message.password.length < MIN_PASSWORD_LENGTH) {
+          conn.sendError(
+            "weak_password",
+            `Passwords must be at least ${MIN_PASSWORD_LENGTH} characters.`,
+            { requestId },
+          );
+          return;
+        }
+        if (message.name) {
+          session = await registerAccount(message.email, message.name, message.password);
+          if (!session) {
+            conn.sendError("email_taken", "That email is already registered.", { requestId });
+            return;
+          }
+        } else {
+          session = await loginAccount(message.email, message.password);
+          if (!session) {
+            conn.sendError("invalid_credentials", "Email or password is incorrect.", {
+              requestId,
+            });
+            return;
+          }
+        }
+      } else if (message.name) {
+        session = sessions.createGuest(message.name);
+      } else {
+        conn.sendError("auth_failed", "Provide a session token or a guest name.", { requestId });
+        return;
+      }
+
+      completeAuth(conn, session);
+    } catch (error) {
+      logger.error("auth_failed", {
+        connectionId: conn.id,
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      conn.sendError("internal", "Could not complete authentication.", { requestId });
+    } finally {
+      conn.authPending = false;
+    }
+  }
+
   function identityOf(session: Session): Identity {
-    return { userId: session.userId, name: session.name, isGuest: session.isGuest };
+    return {
+      userId: session.userId,
+      name: session.name,
+      isGuest: session.isGuest,
+      rating: session.rating,
+    };
   }
 
   const heartbeat = setInterval(() => {
@@ -499,8 +714,13 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
   maintenance.unref();
 
   let closed = false;
+  let persistenceReady = false;
 
   async function listen(port: number = config.port): Promise<number> {
+    if (!persistenceReady) {
+      await persistence.init();
+      persistenceReady = true;
+    }
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => {
         httpServer.off("listening", onListening);
@@ -549,6 +769,18 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     matchManager.close();
     roomManager.destroy();
     sessions.sweep();
+
+    await flushWrites();
+    if (persistenceReady) {
+      try {
+        await persistence.close();
+      } catch (error) {
+        logger.warn("persistence_close_failed", {
+          error: error instanceof Error ? error.message : "unknown",
+        });
+      }
+      persistenceReady = false;
+    }
   }
 
   return {
@@ -557,10 +789,12 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     roomManager,
     matchManager,
     sessions,
+    persistence,
     logger,
     config,
     listen,
     close,
+    flushWrites,
     get connectionCount() {
       return sockets.size;
     },

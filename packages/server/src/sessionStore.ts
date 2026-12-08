@@ -3,12 +3,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { SESSION_TTL_MS } from "@algo-arena/shared";
 
 import { sanitizeDisplayName } from "./names.js";
+import { DEFAULT_RATING } from "./room.js";
 
 export interface Session {
   token: string;
   userId: string;
   name: string;
   isGuest: boolean;
+  rating: number;
   createdAt: number;
   expiresAt: number;
 }
@@ -17,12 +19,15 @@ export interface SessionPrincipal {
   userId: string;
   name: string;
   isGuest: boolean;
+  rating?: number;
 }
 
 export interface SessionStoreOptions {
   ttlMs?: number;
   now?: () => number;
   tokenFactory?: () => string;
+  /** Production issuer (JWT). Tests can keep using `tokenFactory`. */
+  tokenIssuer?: (principal: SessionPrincipal) => string;
   userIdFactory?: () => string;
 }
 
@@ -37,22 +42,30 @@ export class SessionStore {
   private readonly ttlMs: number;
   private readonly now: () => number;
   private readonly tokenFactory: () => string;
+  private readonly tokenIssuer: ((principal: SessionPrincipal) => string) | null;
   private readonly userIdFactory: () => string;
 
   constructor(options: SessionStoreOptions = {}) {
     this.ttlMs = options.ttlMs ?? SESSION_TTL_MS;
     this.now = options.now ?? Date.now;
     this.tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
+    this.tokenIssuer = options.tokenIssuer ?? null;
     this.userIdFactory = options.userIdFactory ?? (() => `u_${randomUUID()}`);
   }
 
   private issue(principal: SessionPrincipal): Session {
     const now = this.now();
-    const session: Session = {
-      token: this.uniqueToken(),
-      userId: principal.userId,
+    const normalized: SessionPrincipal = {
+      ...principal,
       name: sanitizeDisplayName(principal.name),
-      isGuest: principal.isGuest,
+      rating: principal.rating ?? DEFAULT_RATING,
+    };
+    const session: Session = {
+      token: this.tokenIssuer ? this.tokenIssuer(normalized) : this.uniqueToken(),
+      userId: normalized.userId,
+      name: normalized.name,
+      isGuest: normalized.isGuest,
+      rating: normalized.rating ?? DEFAULT_RATING,
       createdAt: now,
       expiresAt: now + this.ttlMs,
     };
@@ -76,19 +89,23 @@ export class SessionStore {
       userId: this.userIdFactory(),
       name: rawName,
       isGuest: true,
+      rating: DEFAULT_RATING,
     });
   }
 
-  /** Used by Phase 4 once a JWT has been verified into a stable principal. */
+  /** Issue or refresh the in-memory session for a verified JWT principal. */
   createForPrincipal(principal: SessionPrincipal): Session {
+    const normalizedName = sanitizeDisplayName(principal.name);
     const existing = this.byUserId.get(principal.userId);
     if (existing && existing.expiresAt > this.now()) {
       existing.expiresAt = this.now() + this.ttlMs;
-      existing.name = sanitizeDisplayName(principal.name);
+      existing.name = normalizedName;
+      existing.isGuest = principal.isGuest;
+      if (principal.rating !== undefined) existing.rating = principal.rating;
       return existing;
     }
     if (existing) this.deleteSession(existing);
-    return this.issue({ ...principal, name: sanitizeDisplayName(principal.name) });
+    return this.issue({ ...principal, name: normalizedName });
   }
 
   resume(token: string): Session | null {

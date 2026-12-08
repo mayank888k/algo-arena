@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { PROTOCOL_VERSION } from "@algo-arena/shared";
 
+import { MemoryPersistence } from "../src/persistence.js";
 import { TestClient, connectGuest } from "./helpers/testClient.js";
 import { startTestServer } from "./helpers/testServer.js";
 import type { TestServer } from "./helpers/testServer.js";
@@ -160,6 +161,151 @@ describe("protocol hardening", () => {
     await expect(allowed.next("session")).resolves.toMatchObject({
       user: { name: "Ada" },
     });
+  });
+});
+
+const ACCOUNT_PASSWORD = "correct-horse-battery";
+
+async function connectAccount(
+  url: string,
+  name: string,
+  email: string,
+  password: string = ACCOUNT_PASSWORD,
+) {
+  const client = track(await TestClient.connect(url));
+  client.send({ v: PROTOCOL_VERSION, type: "auth", name, email, password });
+  const session = await client.next("session");
+  return { client, session, userId: session.user.id };
+}
+
+function decodeJwtPayload(token: string): Record<string, unknown> {
+  const segment = token.split(".")[1];
+  if (!segment) throw new Error("not a JWT");
+  return JSON.parse(Buffer.from(segment, "base64url").toString("utf8")) as Record<string, unknown>;
+}
+
+describe("accounts and JWT sessions", () => {
+  it("registers an account, issues a JWT, and logs in with email + password", async () => {
+    const { url } = await setup();
+    const registered = await connectAccount(url, "Ada Lovelace", "ada@example.com");
+
+    expect(registered.session.user).toMatchObject({
+      name: "Ada Lovelace",
+      isGuest: false,
+      rating: 1_200,
+    });
+    expect(registered.session.token.split(".")).toHaveLength(3);
+
+    const payload = decodeJwtPayload(registered.session.token);
+    expect(payload).toMatchObject({ sub: registered.userId, name: "Ada Lovelace", guest: false });
+    expect(payload).not.toHaveProperty("email");
+    expect(payload).not.toHaveProperty("passwordHash");
+    expect(payload).not.toHaveProperty("rating");
+
+    const loginClient = track(await TestClient.connect(url));
+    loginClient.send({
+      v: PROTOCOL_VERSION,
+      type: "auth",
+      email: "ADA@example.com",
+      password: ACCOUNT_PASSWORD,
+    });
+    const login = await loginClient.next("session");
+    expect(login.user.id).toBe(registered.userId);
+    expect(login.user.isGuest).toBe(false);
+    expect(login.user.rating).toBe(1_200);
+
+    expect(registered.client.protocolErrors).toEqual([]);
+    expect(loginClient.protocolErrors).toEqual([]);
+  });
+
+  it("rejects duplicate emails and wrong credentials", async () => {
+    const { url } = await setup();
+    await connectAccount(url, "Ada", "ada@example.com");
+
+    const duplicate = track(await TestClient.connect(url));
+    duplicate.send({
+      v: PROTOCOL_VERSION,
+      type: "auth",
+      name: "Impostor",
+      email: "ada@example.com",
+      password: ACCOUNT_PASSWORD,
+    });
+    expect((await duplicate.next("error")).code).toBe("email_taken");
+
+    const wrongPassword = track(await TestClient.connect(url));
+    wrongPassword.send({
+      v: PROTOCOL_VERSION,
+      type: "auth",
+      email: "ada@example.com",
+      password: "definitely-wrong",
+    });
+    expect((await wrongPassword.next("error")).code).toBe("invalid_credentials");
+
+    const unknownEmail = track(await TestClient.connect(url));
+    unknownEmail.send({
+      v: PROTOCOL_VERSION,
+      type: "auth",
+      email: "nobody@example.com",
+      password: ACCOUNT_PASSWORD,
+    });
+    expect((await unknownEmail.next("error")).code).toBe("invalid_credentials");
+  });
+
+  it("rejects weak passwords and incomplete credential pairs", async () => {
+    const { url } = await setup();
+
+    const weak = track(await TestClient.connect(url));
+    weak.send({
+      v: PROTOCOL_VERSION,
+      type: "auth",
+      name: "Ada",
+      email: "ada@example.com",
+      password: "short",
+    });
+    expect((await weak.next("error")).code).toBe("weak_password");
+
+    const partial = track(await TestClient.connect(url));
+    partial.send({ v: PROTOCOL_VERSION, type: "auth", email: "ada@example.com" });
+    expect((await partial.next("error")).code).toBe("auth_failed");
+  });
+
+  it("resumes a guest JWT after a server restart", async () => {
+    const first = await setup();
+    const guest = await connectGuest(first.url, "Ada");
+    track(guest.client);
+    expect(guest.session.token.split(".")).toHaveLength(3);
+
+    await first.game.close();
+    server = null;
+
+    const second = await setup();
+    const resumedClient = track(await TestClient.connect(second.url));
+    resumedClient.send({ v: PROTOCOL_VERSION, type: "auth", token: guest.session.token });
+    const resumed = await resumedClient.next("session");
+
+    expect(resumed.user.id).toBe(guest.userId);
+    expect(resumed.user.name).toBe("Ada");
+    expect(resumed.user.isGuest).toBe(true);
+    expect(resumed.user.rating).toBe(1_200);
+  });
+
+  it("resumes an account from its JWT and the persisted user after a restart", async () => {
+    const memory = new MemoryPersistence();
+    const first = await setup({ persistence: memory });
+    const account = await connectAccount(first.url, "Ada", "ada@example.com");
+
+    await first.game.close();
+    server = null;
+
+    const second = await setup({ persistence: memory });
+    const resumedClient = track(await TestClient.connect(second.url));
+    resumedClient.send({ v: PROTOCOL_VERSION, type: "auth", token: account.session.token });
+    const resumed = await resumedClient.next("session");
+
+    expect(resumed.user.id).toBe(account.userId);
+    expect(resumed.user.name).toBe("Ada");
+    expect(resumed.user.isGuest).toBe(false);
+    expect(resumed.user.rating).toBe(1_200);
   });
 });
 

@@ -4,8 +4,8 @@ A real-time, 4-player multiplayer game that teaches Data Structures & Algorithms
 players **perform** algorithms — not answer quizzes. Every puzzle is generated from a seed,
 every move is validated by an authoritative server, and every mistake comes with an explanation.
 
-> **Status:** Phase 3 (match state machine, scoring, sabotage) complete. Built in phases; see
-> [Roadmap](#roadmap).
+> **Status:** Phase 4 (accounts, JWT sessions, Atlas persistence, real Elo) complete. Built in
+> phases; see [Roadmap](#roadmap).
 
 ---
 
@@ -64,24 +64,26 @@ npm run dev               # shared watcher + WS server + Vite client
 
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, auth/reconnect,
-lobby flows, host transfer, rate limits, health, room cleanup, all five round engines, and complete
-live matches (134 tests at the end of Phase 3: 75 transport/match + 59 engine).
+lobby flows, host transfer, rate limits, health, room cleanup, all five round engines, accounts and
+JWT resume, Elo math, persistence, and complete live matches (147 tests at the end of Phase 4).
 
 ## Environment variables
 
-| Variable                    | Used by | Purpose                                         |
-| --------------------------- | ------- | ----------------------------------------------- |
-| `HOST`                      | server  | Bind address (default `0.0.0.0`)                |
-| `PORT`                      | server  | HTTP/WS listen port (default 8080)              |
-| `WS_PATH`                   | server  | WebSocket upgrade path (default `/ws`)          |
-| `LOG_LEVEL`                 | server  | `debug` / `info` / `warn` / `error` / `silent`  |
-| `CLIENT_ORIGIN`             | server  | Comma-separated origin allowlist (empty = any)  |
-| `JWT_SECRET`                | server  | HMAC secret for session tokens (Phase 4)        |
-| `MONGODB_URI`               | server  | Atlas connection string (empty = memory-only)   |
-| `MATCH_COUNTDOWN_MS`        | server  | Countdown before each round (default 3000)      |
-| `MATCH_ROUND_END_MS`        | server  | Standings display between rounds (default 4000) |
-| `MATCH_ROUND_TIME_LIMIT_MS` | server  | Optional fixed limit for every round            |
-| `VITE_WS_URL`               | client  | Public WebSocket URL                            |
+| Variable                    | Used by | Purpose                                                       |
+| --------------------------- | ------- | ------------------------------------------------------------- |
+| `HOST`                      | server  | Bind address (default `0.0.0.0`)                              |
+| `PORT`                      | server  | HTTP/WS listen port (default 8080)                            |
+| `WS_PATH`                   | server  | WebSocket upgrade path (default `/ws`)                        |
+| `LOG_LEVEL`                 | server  | `debug` / `info` / `warn` / `error` / `silent`                |
+| `CLIENT_ORIGIN`             | server  | Comma-separated origin allowlist (empty = any)                |
+| `JWT_SECRET`                | server  | HMAC secret for session tokens (empty = ephemeral dev secret) |
+| `MONGODB_URI`               | server  | Atlas connection string (empty = memory-only)                 |
+| `MONGODB_DB`                | server  | Database name (default `algo_arena`)                          |
+| `BCRYPT_ROUNDS`             | server  | Password hash cost, 4–15 (default 10)                         |
+| `MATCH_COUNTDOWN_MS`        | server  | Countdown before each round (default 3000)                    |
+| `MATCH_ROUND_END_MS`        | server  | Standings display between rounds (default 4000)               |
+| `MATCH_ROUND_TIME_LIMIT_MS` | server  | Optional fixed limit for every round                          |
+| `VITE_WS_URL`               | client  | Public WebSocket URL                                          |
 
 Never commit `.env` or real secrets. `.env.example` contains placeholders only.
 
@@ -99,8 +101,13 @@ zod discriminated unions. Every frame is `{ v: 1, type, ...payload }`; mismatche
 Connection flow:
 
 1. Open `ws://<host>:8080/ws`.
-2. Send `auth` with a guest `name`, or a `token` from a previous `session`.
-3. Server replies with `session` (opaque token, user id, expiry).
+2. Send `auth` with one of:
+   - `{ name }` — guest session;
+   - `{ name, email, password }` — register an account (password ≥ 8 characters);
+   - `{ email, password }` — log in;
+   - `{ token }` — resume a guest or account session.
+3. Server replies with `session` (JWT token, user id, name, guest flag, rating, expiry). The JWT carries
+   only `sub`, `name`, `guest`, `iat`, `exp`, and `jti` — never an email, password hash, or rating.
 4. `createRoom` / `joinRoom` / `quickMatch`; the server broadcasts `roomState` to members.
 5. `ready` toggles readiness; the match auto-starts when all four connected players are ready.
 
@@ -132,13 +139,42 @@ final placements. Clients never compute a score or advance a round; they send `s
 - **Sabotage:** one use per player per round, never on yourself, only while a round is playing.
   `fogOfWar` and `hintShield` are 10s informational effects; `complexityTax` halves points for 12s;
   `memoryLeak` immediately removes `20×difficulty` from the target's current-round points.
-- **Provisional ratings:** 4 players `[+20, +6, −6, −20]`, 3 `[+15, 0, −15]`, 2 `[+12, −12]`. Phase 4
-  persists real Elo values; Phase 3 only broadcasts deltas.
+- **Ratings:** placement feeds a pairwise multi-player Elo (K=32) at `matchEnd`; equal ratings produce
+  `[+16, +5, −5, −16]` for a four-player match. The table is rounded and zero-sum adjusted.
 - **Reconnect:** a session that resumes inside the 30s grace window gets the current `roundStart`
   (puzzle), `scoreUpdate`, and any active sabotage effects replayed, so a refresh does not lose the
   match.
-- **Memory-only:** no database writes occur during a match; Phase 4 adds the single match insert and
-  one bulk rating write at `matchEnd`.
+- **Memory-only during play:** no database writes occur during a match; the single match insert and one
+  ratings `bulkWrite` happen at `matchEnd`.
+
+## Accounts and persistence (Phase 4)
+
+[`server.ts`](packages/server/src/server.ts) turns the `auth` intent into either a guest session or an
+account session. Passwords are hashed with `bcryptjs` (pure JS, no native build); the plaintext never
+leaves the request handler and is never logged.
+
+- **JWT sessions:** `jsonwebtoken` signs HS256 tokens synchronously, so the in-memory session registry
+  stays synchronous. Verification checks the algorithm and required claims. If `JWT_SECRET` is empty a
+  random secret is generated per process (fine for local play, not for restarts).
+- **Resume order:** the in-memory session is used first; otherwise the JWT is verified and, for
+  accounts, the user is reloaded from persistence. This lets guests survive a restart with a stable
+  secret and accounts pick up their persisted rating.
+- **Accounts:** registering requires a name, valid email, and password of at least 8 characters.
+  Duplicate emails are rejected by a unique partial index (`email_taken`); login failures always return
+  `invalid_credentials`. Auth is async, guarded by a per-connection `authPending` flag.
+- **Persistence:** `MONGODB_URI` selects `MongoPersistence`; an empty value selects
+  `MemoryPersistence` for local dev and tests. `GET /health` reports no credentials, and the logger
+  redacts token/secret/password/authorization/cookie fields.
+- **One write at the end:** `MatchManager` computes Elo once, broadcasts it, and fires one
+  `onMatchComplete` hook. The server writes **one match document** plus **one `bulkWrite`** of registered
+  players' ratings. Guests appear in match history but never get a user rating update.
+- **Elo:** every pair of players is compared; lower placement wins, ties draw. `K=32`, deltas are
+  rounded, adjusted to sum to zero, and applied with a floor of 100. Registered sessions are refreshed
+  so the next match uses the new rating.
+
+Without an Atlas URI the game is fully playable but leaderboard history resets on restart. With Atlas,
+the server creates the `users` and `matches` indexes on startup and fails fast if the cluster is
+unreachable.
 
 ## Round engines (Phase 2)
 
@@ -168,7 +204,7 @@ seeds, solutions, traces, and dependency maps never leave the server.
 | 1     | WS server, rooms, lobby, reconnect, zod protocol                       | ✅     |
 | 2     | Maze Runner, Stack Overflow, Tree Surgeon, Table Filler, Sort Showdown | ✅     |
 | 3     | Scoring, streaks, sabotage, round/match state machine                  | ✅     |
-| 4     | Atlas, auth, Elo, end-of-match writes                                  | ⬜     |
+| 4     | Atlas, auth, Elo, end-of-match writes                                  | ✅     |
 | 5     | Cached leaderboards and rank                                           | ⬜     |
 | 6     | React client, canvas visuals, post-match review                        | ⬜     |
 | 7     | Hardening: rate limits, load test, leak checks                         | ⬜     |

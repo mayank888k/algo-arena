@@ -4,6 +4,7 @@ import { MAX_LIVES, PROTOCOL_VERSION, ROUND_KINDS } from "@algo-arena/shared";
 import type { MazePuzzle, RoundStartMessage, ServerMessage } from "@algo-arena/shared";
 
 import { defaultMatchSeed } from "../src/matchEngine.js";
+import { MemoryPersistence } from "../src/persistence.js";
 import { generateMazePuzzle } from "../src/rounds/maze.js";
 import { TestClient, connectGuest } from "./helpers/testClient.js";
 import type { GuestClient } from "./helpers/testClient.js";
@@ -38,10 +39,28 @@ interface Crew {
   guests: GuestClient[];
 }
 
-async function joinCrew(url: string, count: number): Promise<Crew> {
+async function connectAccount(url: string, name: string, email: string): Promise<GuestClient> {
+  const client = await TestClient.connect(url);
+  client.send({
+    v: PROTOCOL_VERSION,
+    type: "auth",
+    name,
+    email,
+    password: "match-password",
+  });
+  const session = await client.next("session");
+  return { client, session, userId: session.user.id };
+}
+
+async function joinCrew(
+  url: string,
+  count: number,
+  connect: (target: string, index: number) => Promise<GuestClient> = (target, index) =>
+    connectGuest(target, `P${index + 1}`),
+): Promise<Crew> {
   const guests: GuestClient[] = [];
   for (let index = 0; index < count; index += 1) {
-    const guest = await connectGuest(url, `P${index + 1}`);
+    const guest = await connect(url, index);
     track(guest.client);
     guests.push(guest);
   }
@@ -145,7 +164,9 @@ describe("match lifecycle", () => {
     expect(final.ratingDeltas).toHaveLength(4);
 
     const deltaFor = new Map(final.ratingDeltas.map((entry) => [entry.playerId, entry.delta]));
-    expect(guests.map((guest) => deltaFor.get(guest.userId))).toEqual([20, 6, -6, -20]);
+    // Equal-rating Elo: pairwise K=32, rounded and zero-sum adjusted.
+    expect(guests.map((guest) => deltaFor.get(guest.userId))).toEqual([16, 5, -5, -16]);
+    expect(final.ratingDeltas.reduce((sum, entry) => sum + entry.delta, 0)).toBe(0);
 
     const ended = await host.client.waitFor(
       (message) => message.type === "roomState" && message.room?.phase === "matchEnd",
@@ -187,6 +208,51 @@ describe("match lifecycle", () => {
   });
 });
 
+describe("match persistence", () => {
+  it("writes one match record and persists Elo for registered accounts", async () => {
+    const memory = new MemoryPersistence();
+    const testServer = await setup({ persistence: memory, matchRoundTimeLimitMs: 50 });
+    const { guests } = await joinCrew(testServer.url, 4, (url, index) =>
+      connectAccount(url, `R${index + 1}`, `r${index + 1}@example.com`),
+    );
+    const host = guests[0];
+    if (!host) throw new Error("missing host");
+    await readyUp(guests);
+
+    const final = await host.client.next("matchEnd", 10_000);
+    await testServer.game.flushWrites();
+
+    const deltaFor = new Map(final.ratingDeltas.map((entry) => [entry.playerId, entry.delta]));
+    expect(guests.map((guest) => deltaFor.get(guest.userId))).toEqual([16, 5, -5, -16]);
+    expect(final.ratingDeltas.reduce((sum, entry) => sum + entry.delta, 0)).toBe(0);
+
+    const matches = memory.getMatches();
+    expect(matches).toHaveLength(1);
+    const record = matches[0];
+    if (!record) throw new Error("match record missing");
+    expect(record.roomCode).toMatch(/^[A-Z0-9]{6}$/);
+    expect(record.rounds.map((round) => round.kind)).toEqual([...ROUND_KINDS]);
+    expect(record.players).toHaveLength(4);
+    for (const player of record.players) {
+      expect(player.isGuest).toBe(false);
+      expect(player.ratingBefore).toBe(1_200);
+      expect(player.ratingAfter).toBe(1_200 + (deltaFor.get(player.userId) ?? 0));
+      expect(player.delta).toBe(deltaFor.get(player.userId));
+    }
+
+    const users = await memory.getTopUsers(10);
+    expect(users.map((user) => user.rating)).toEqual([1_216, 1_205, 1_195, 1_184]);
+    expect(users.every((user) => user.gamesPlayed === 1)).toBe(true);
+    expect(users.filter((user) => user.wins === 1)).toHaveLength(1);
+
+    // The live session carries the new rating into the next match.
+    const resumed = track(await TestClient.connect(testServer.url));
+    resumed.send({ v: PROTOCOL_VERSION, type: "auth", token: host.session.token });
+    const session = await resumed.next("session");
+    expect(session.user.rating).toBe(1_216);
+  });
+});
+
 describe("scoring and lives", () => {
   it("awards a correct move and costs a life on a wrong move", async () => {
     const { code, guests } = await startReadyMatch({ matchRoundTimeLimitMs: 1_000 });
@@ -194,7 +260,6 @@ describe("scoring and lives", () => {
     if (!actor) throw new Error("missing actor");
 
     const start = await firstRound(guests);
-    const puzzle = mazeFrom(start);
     const order = solutionFor(code);
 
     const first = await submit(actor, start.roundId, { node: order[0] });
@@ -222,14 +287,8 @@ describe("scoring and lives", () => {
       delta: 22,
     });
 
-    const neighbors = new Set(
-      (puzzle.adjacency[puzzle.start]?.neighbors ?? []).map((neighbor) => neighbor.node),
-    );
-    const wrongNode = puzzle.nodes.find(
-      (node) => node.id !== puzzle.start && !neighbors.has(node.id),
-    )?.id;
-    if (wrongNode === undefined) throw new Error("maze has no non-neighbor node");
-    const wrong = await submit(actor, start.roundId, { node: wrongNode });
+    // Re-visiting the start is rejected by every maze algorithm (BFS/DFS/Dijkstra).
+    const wrong = await submit(actor, start.roundId, { node: order[0] });
     expect(wrong.ok).toBe(false);
     expect(wrong.lifeLost).toBe(true);
     expect(wrong.explanation).toBeTruthy();

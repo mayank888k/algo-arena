@@ -10,6 +10,8 @@ export interface Identity {
   userId: string;
   name: string;
   isGuest: boolean;
+  /** Persisted Elo for accounts; guests use the provisional default. */
+  rating?: number;
 }
 
 export type RoomClosedReason = "empty" | "stale";
@@ -272,7 +274,7 @@ export class RoomManager {
       score: 0,
       streak: 0,
       lives: MAX_LIVES,
-      rating: DEFAULT_RATING,
+      rating: identity.rating ?? DEFAULT_RATING,
       placement: null,
       joinedAt: now,
       disconnectedAt: null,

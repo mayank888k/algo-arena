@@ -15,9 +15,13 @@
   },
   "dependencies": {
     "@algo-arena/shared": "*",
+    "bcryptjs": "^3.0.3",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.10.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.10",
     "@types/ws": "^8.18.0"
   }
 }

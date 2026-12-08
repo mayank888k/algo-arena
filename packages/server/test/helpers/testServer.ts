@@ -16,6 +16,10 @@ export async function startTestServer(overrides: GameServerOverrides = {}): Prom
     logLevel: "silent",
     heartbeatIntervalMs: 60_000,
     cleanupIntervalMs: 60_000,
+    // Deterministic JWT secret so tests can resume tokens across server restarts.
+    jwtSecret: "test-jwt-secret-00000000000000000000000000000000",
+    // Fast hashing keeps account tests quick; production units stay at 10.
+    bcryptRounds: 4,
     ...overrides,
   });
   const port = await game.listen();

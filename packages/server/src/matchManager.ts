@@ -18,7 +18,37 @@ import {
   publicPuzzle,
   validateRoundMove,
 } from "./matchEngine.js";
+import { applyEloDelta, computeEloDeltas } from "./elo.js";
 import { difficultyFromRating, timeLimitFor } from "./rounds/index.js";
+
+export interface MatchCompletionPlayer {
+  userId: string;
+  name: string;
+  isGuest: boolean;
+  score: number;
+  placement: number;
+  ratingBefore: number;
+  ratingAfter: number;
+  delta: number;
+}
+
+export interface MatchCompletionRound {
+  index: number;
+  kind: RoundKind;
+  difficulty: number;
+  startsAt: number;
+  endsAt: number;
+}
+
+/** Everything Phase 4 needs to persist one finished match, exactly once. */
+export interface MatchCompletion {
+  roomCode: string;
+  startedAt: number;
+  endedAt: number;
+  rounds: MatchCompletionRound[];
+  players: MatchCompletionPlayer[];
+  ratingDeltas: { playerId: string; delta: number }[];
+}
 
 export interface MatchHooks {
   /** Send one message to a single connected player. */
@@ -27,6 +57,8 @@ export interface MatchHooks {
   broadcast(room: Room, message: ServerMessage): void;
   /** Re-broadcast the authoritative room snapshot after score/life mutations. */
   roomChanged(room: Room): void;
+  /** Fired exactly once when a match ends, after ratings are applied. */
+  onMatchComplete?(result: MatchCompletion): void;
 }
 
 export interface MatchOptions {
@@ -69,6 +101,12 @@ interface MatchState {
   transitionTimer: NodeJS.Timeout | null;
   /** Wall-clock start of the current countdown, used to resync reconnecting clients. */
   countdownStartsAt: number | null;
+  /** Wall-clock start of the match, persisted with the match record. */
+  startedAt: number;
+  /** Summary of every round that actually started. */
+  roundSummaries: MatchCompletionRound[];
+  /** Elo movement computed once at match end, reused for reconnecting clients. */
+  ratingDeltas: { playerId: string; delta: number }[];
 }
 
 /** Streak bonus grows by one step per consecutive correct move, capped. */
@@ -89,20 +127,6 @@ const EFFECT_DURATION_MS: Record<SabotageType, number> = {
 };
 
 const MEMORY_LEAK_COST_PER_DIFFICULTY = 20;
-
-/** Provisional rating movement; Phase 4 persists the real Elo calculation. */
-export function ratingDeltasFor(count: number): readonly number[] {
-  switch (count) {
-    case 4:
-      return [20, 6, -6, -20];
-    case 3:
-      return [15, 0, -15];
-    case 2:
-      return [12, -12];
-    default:
-      return [0];
-  }
-}
 
 function errorMessage(code: ErrorCode, message: string): ServerMessage {
   return { v: PROTOCOL_VERSION, type: "error", code, message };
@@ -156,6 +180,9 @@ export class MatchManager {
       roundTimeout: null,
       transitionTimer: null,
       countdownStartsAt: null,
+      startedAt: this.now(),
+      roundSummaries: [],
+      ratingDeltas: [],
     };
 
     for (const player of room.players.values()) {
@@ -382,16 +409,11 @@ export class MatchManager {
     }
 
     if (match.phase === "matchEnd") {
-      const ranked = this.rankPlayers(room, match);
-      const deltas = ratingDeltasFor(ranked.length);
       this.hooks.send(userId, {
         v: PROTOCOL_VERSION,
         type: "matchEnd",
         standings: this.standings(room),
-        ratingDeltas: ranked.map((player, position) => ({
-          playerId: player.userId,
-          delta: deltas[position] ?? 0,
-        })),
+        ratingDeltas: match.ratingDeltas,
       });
     }
   }
@@ -486,6 +508,13 @@ export class MatchManager {
     match.round = runtime;
     match.completionOrder = [];
     match.countdownStartsAt = null;
+    match.roundSummaries.push({
+      index: runtime.index,
+      kind: runtime.kind,
+      difficulty: runtime.difficulty,
+      startsAt: runtime.startsAt,
+      endsAt: runtime.endsAt,
+    });
 
     for (const state of match.players.values()) {
       state.progress = createInitialProgress(runtime);
@@ -592,15 +621,49 @@ export class MatchManager {
 
     if (room.players.size === 0) return;
 
-    const deltas = ratingDeltasFor(ranked.length);
+    const entries = ranked.map((player) => ({
+      userId: player.userId,
+      rating: player.rating,
+      placement: player.placement ?? MAX_PLAYERS,
+    }));
+    const deltas = computeEloDeltas(entries);
+
+    const completionPlayers: MatchCompletionPlayer[] = ranked.map((player) => {
+      const ratingBefore = player.rating;
+      const delta = deltas.get(player.userId) ?? 0;
+      const ratingAfter = applyEloDelta(ratingBefore, delta);
+      player.rating = ratingAfter;
+      return {
+        userId: player.userId,
+        name: player.name,
+        isGuest: player.isGuest,
+        score: player.score,
+        placement: player.placement ?? MAX_PLAYERS,
+        ratingBefore,
+        ratingAfter,
+        delta,
+      };
+    });
+
+    match.ratingDeltas = ranked.map((player) => ({
+      playerId: player.userId,
+      delta: deltas.get(player.userId) ?? 0,
+    }));
+
+    this.hooks.onMatchComplete?.({
+      roomCode: room.code,
+      startedAt: match.startedAt,
+      endedAt: now,
+      rounds: match.roundSummaries.map((round) => ({ ...round })),
+      players: completionPlayers,
+      ratingDeltas: match.ratingDeltas.map((entry) => ({ ...entry })),
+    });
+
     this.hooks.broadcast(room, {
       v: PROTOCOL_VERSION,
       type: "matchEnd",
       standings: this.standings(room),
-      ratingDeltas: ranked.map((player, position) => ({
-        playerId: player.userId,
-        delta: deltas[position] ?? 0,
-      })),
+      ratingDeltas: match.ratingDeltas,
     });
   }
 

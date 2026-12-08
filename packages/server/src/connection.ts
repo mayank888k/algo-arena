@@ -27,6 +27,8 @@ export class Connection {
   readonly id = randomUUID();
   readonly ip: string;
   session: Session | null = null;
+  /** Set while an async (bcrypt/JWT/DB) auth attempt is in flight. */
+  authPending = false;
   /** Set when a newer socket takes over this session; suppresses disconnect handling. */
   superseded = false;
   isAlive = true;

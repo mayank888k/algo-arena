@@ -39,6 +39,9 @@ export const ERROR_CODES = [
   "invalid_move",
   "sabotage_unavailable",
   "sabotage_blocked",
+  "email_taken",
+  "invalid_credentials",
+  "weak_password",
   "room_closed",
   "internal",
 ] as const;
@@ -130,10 +133,16 @@ export const authMessageSchema = z
   .object({
     ...clientBase,
     type: z.literal("auth"),
-    /** Reconnect token issued by the server (guest or JWT session). */
+    /** Reconnect token issued by the server (JWT guest or account session). */
     token: z.string().min(1).max(2048).optional(),
-    /** Guest display name, used only when no token is supplied. */
+    /**
+     * Guest display name. With an email and password it registers an account;
+     * without credentials it starts a guest session.
+     */
     name: z.string().min(1).max(MAX_NAME_LENGTH).optional(),
+    email: z.string().trim().toLowerCase().max(254).email("Enter a valid email address").optional(),
+    /** Plain text only in transit; hashed with bcrypt before storage. */
+    password: z.string().min(1).max(72).optional(),
   })
   .strict();
 
@@ -213,6 +222,8 @@ export const sessionMessageSchema = z
         id: idSchema,
         name: z.string().min(1).max(MAX_NAME_LENGTH),
         isGuest: z.boolean(),
+        /** Current Elo rating; guests start at 1200 but are not persisted. */
+        rating: z.number().nonnegative(),
       })
       .strict(),
     expiresAt: timestampSchema,
