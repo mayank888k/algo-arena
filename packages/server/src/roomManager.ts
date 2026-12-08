@@ -1,8 +1,9 @@
 import { randomInt } from "node:crypto";
 
-import { MAX_PLAYERS, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from "@algo-arena/shared";
+import { MAX_LIVES, MAX_PLAYERS, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from "@algo-arena/shared";
 import type { ErrorCode } from "@algo-arena/shared";
 
+import { DEFAULT_RATING, bumpRoom } from "./room.js";
 import type { Room, RoomPlayer } from "./room.js";
 
 export interface Identity {
@@ -16,6 +17,8 @@ export type RoomClosedReason = "empty" | "stale";
 export interface RoomManagerHooks {
   onRoomState(room: Room): void;
   onRoomClosed(code: string, memberIds: string[], reason: RoomClosedReason): void;
+  /** Called after a seat is permanently removed (leave or grace expiry). */
+  onPlayerRemoved?(room: Room, userId: string): void;
 }
 
 export interface RoomManagerOptions {
@@ -227,6 +230,9 @@ export class RoomManager {
       room.hostId = this.electHost(room);
     }
 
+    // Notify the match layer only after the room's own invariants are updated.
+    this.hooks.onPlayerRemoved?.(room, userId);
+
     if (room.players.size === 0) {
       this.closeRoom(room, "empty");
       return;
@@ -265,6 +271,8 @@ export class RoomManager {
       connected: true,
       score: 0,
       streak: 0,
+      lives: MAX_LIVES,
+      rating: DEFAULT_RATING,
       placement: null,
       joinedAt: now,
       disconnectedAt: null,
@@ -273,8 +281,7 @@ export class RoomManager {
   }
 
   private bump(room: Room, now: number): void {
-    room.revision += 1;
-    room.updatedAt = now;
+    bumpRoom(room, now);
   }
 
   private generateRoomCode(): string {
@@ -305,7 +312,8 @@ export class RoomManager {
         continue;
       }
       const idleFor = now - room.updatedAt;
-      if (room.phase === "lobby" && idleFor >= this.roomIdleTimeoutMs) {
+      const idleCloseable = room.phase === "lobby" || room.phase === "matchEnd";
+      if (idleCloseable && idleFor >= this.roomIdleTimeoutMs) {
         this.closeRoom(room, "stale");
         closed += 1;
       }

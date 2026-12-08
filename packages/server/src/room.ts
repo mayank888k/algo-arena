@@ -1,5 +1,8 @@
-import { MAX_PLAYERS } from "@algo-arena/shared";
+import { MAX_LIVES, MAX_PLAYERS } from "@algo-arena/shared";
 import type { PublicPlayer, PublicRoomState, PublicRound, RoomPhase } from "@algo-arena/shared";
+
+/** Everyone starts at the provisional rating; Phase 4 loads persisted ratings. */
+export const DEFAULT_RATING = 1_200;
 
 export interface RoomPlayer {
   userId: string;
@@ -11,6 +14,8 @@ export interface RoomPlayer {
   connected: boolean;
   score: number;
   streak: number;
+  lives: number;
+  rating: number;
   placement: number | null;
   joinedAt: number;
   disconnectedAt: number | null;
@@ -30,6 +35,20 @@ export interface Room {
   removeTimers: Map<string, NodeJS.Timeout>;
 }
 
+/** Shared revision helper so match code mutates rooms exactly like the lobby does. */
+export function bumpRoom(room: Room, now: number): void {
+  room.revision += 1;
+  room.updatedAt = now;
+}
+
+/** A match may only start when all four seats are filled, connected, and ready. */
+export function isAllReady(room: Room): boolean {
+  const players = [...room.players.values()];
+  return (
+    players.length === MAX_PLAYERS && players.every((player) => player.ready && player.connected)
+  );
+}
+
 /** Public projection: no session tokens, no seeds, no solutions. */
 export function snapshotRoom(room: Room, _now: number): PublicRoomState {
   const players = [...room.players.values()]
@@ -43,11 +62,9 @@ export function snapshotRoom(room: Room, _now: number): PublicRoomState {
       isHost: player.userId === room.hostId,
       score: player.score,
       streak: player.streak,
+      lives: player.lives,
       placement: player.placement,
     }));
-
-  const allReady =
-    players.length === MAX_PLAYERS && players.every((player) => player.ready && player.connected);
 
   return {
     code: room.code,
@@ -55,8 +72,16 @@ export function snapshotRoom(room: Room, _now: number): PublicRoomState {
     revision: room.revision,
     maxPlayers: MAX_PLAYERS,
     players,
-    allReady,
+    allReady: isAllReady(room),
     round: room.round,
     createdAt: room.createdAt,
   };
+}
+
+/** Reset per-match player stats without touching identity or connection state. */
+export function resetPlayerForMatch(player: RoomPlayer): void {
+  player.score = 0;
+  player.streak = 0;
+  player.lives = MAX_LIVES;
+  player.placement = null;
 }

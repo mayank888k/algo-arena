@@ -33,6 +33,12 @@ export interface ServerConfig {
   sessionTtlMs: number;
   roomIdleTimeoutMs: number;
   cleanupIntervalMs: number;
+  /** Delay before each round turns from countdown to playing. */
+  matchCountdownMs: number;
+  /** How long standings stay on screen between rounds. */
+  matchRoundEndMs: number;
+  /** Test/tuning override for every round's time limit. Null uses the engine default. */
+  matchRoundTimeLimitMs: number | null;
   logLevel: LogLevel;
   rateLimits: RateLimitConfig;
 }
@@ -53,6 +59,9 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   sessionTtlMs: SESSION_TTL_MS,
   roomIdleTimeoutMs: 30 * MINUTE,
   cleanupIntervalMs: 30_000,
+  matchCountdownMs: 3_000,
+  matchRoundEndMs: 4_000,
+  matchRoundTimeLimitMs: null,
   logLevel: "info",
   rateLimits: {
     messageBurst: 40,
@@ -80,6 +89,19 @@ function intFromEnv(
   return parsed;
 }
 
+function nullableIntFromEnv(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  min: number,
+  max: number,
+): number | null {
+  const raw = env[key];
+  if (raw === undefined || raw.trim() === "") return null;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
 function logLevelFromEnv(env: NodeJS.ProcessEnv): LogLevel {
   const raw = env.LOG_LEVEL?.trim().toLowerCase();
   if (raw === "debug" || raw === "info" || raw === "warn" || raw === "error" || raw === "silent") {
@@ -103,6 +125,21 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     port: intFromEnv(env, "PORT", DEFAULT_SERVER_CONFIG.port, 0, 65_535),
     wsPath,
     clientOrigins: origins,
+    matchCountdownMs: intFromEnv(
+      env,
+      "MATCH_COUNTDOWN_MS",
+      DEFAULT_SERVER_CONFIG.matchCountdownMs,
+      0,
+      60_000,
+    ),
+    matchRoundEndMs: intFromEnv(
+      env,
+      "MATCH_ROUND_END_MS",
+      DEFAULT_SERVER_CONFIG.matchRoundEndMs,
+      0,
+      60_000,
+    ),
+    matchRoundTimeLimitMs: nullableIntFromEnv(env, "MATCH_ROUND_TIME_LIMIT_MS", 1_000, 600_000),
     logLevel: logLevelFromEnv(env),
   };
 }

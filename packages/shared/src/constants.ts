@@ -7,6 +7,9 @@ export const GAME_NAME = "Algo Arena";
 export const MAX_PLAYERS = 4;
 export const ROUND_COUNT = 5;
 
+/** Every player starts a match with three lives; a wrong move costs one. */
+export const MAX_LIVES = 3;
+
 /** Room codes are 6 uppercase alphanumeric characters (no ambiguous glyphs). */
 export const ROOM_CODE_LENGTH = 6;
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

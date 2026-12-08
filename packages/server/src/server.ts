@@ -20,8 +20,9 @@ import { resolveServerConfig } from "./config.js";
 import { Connection } from "./connection.js";
 import { createLogger } from "./log.js";
 import type { Logger } from "./log.js";
+import { MatchManager } from "./matchManager.js";
 import { KeyedRateLimiter } from "./rateLimiter.js";
-import { snapshotRoom } from "./room.js";
+import { isAllReady, snapshotRoom } from "./room.js";
 import type { Room } from "./room.js";
 import { RoomManager } from "./roomManager.js";
 import type { Identity, RoomClosedReason } from "./roomManager.js";
@@ -32,6 +33,7 @@ export interface GameServer {
   readonly httpServer: HttpServer;
   readonly wss: WebSocketServer;
   readonly roomManager: RoomManager;
+  readonly matchManager: MatchManager;
   readonly sessions: SessionStore;
   readonly logger: Logger;
   readonly config: ServerConfig;
@@ -79,14 +81,43 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     ttlMs: 10 * 60_000,
   });
 
+  const matchManager = new MatchManager(
+    {
+      countdownMs: config.matchCountdownMs,
+      roundEndMs: config.matchRoundEndMs,
+      timeLimitOverrideMs: config.matchRoundTimeLimitMs,
+    },
+    {
+      send(userId, message) {
+        connections.get(userId)?.send(message);
+      },
+      broadcast(room, message) {
+        for (const player of room.players.values()) {
+          if (!player.connected) continue;
+          connections.get(player.userId)?.send(message);
+        }
+      },
+      roomChanged(room) {
+        broadcastRoomState(room);
+      },
+    },
+  );
+
   const roomManager = new RoomManager({
     reconnectGraceMs: config.reconnectGraceMs,
     roomIdleTimeoutMs: config.roomIdleTimeoutMs,
     hooks: {
       onRoomState(room) {
         broadcastRoomState(room);
+        if (room.phase === "lobby" && isAllReady(room)) {
+          matchManager.startMatch(room);
+        }
+      },
+      onPlayerRemoved(room, userId) {
+        matchManager.handlePlayerRemoved(room, userId);
       },
       onRoomClosed(code, memberIds, reason: RoomClosedReason) {
+        matchManager.handleRoomClosed(code);
         logger.debug("room_closed", { code, members: memberIds.length, reason });
         for (const userId of memberIds) {
           connections.get(userId)?.send(roomStateMessage(null));
@@ -157,6 +188,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
         serverTime: Date.now(),
         uptimeMs: Math.round(process.uptime() * 1_000),
         rooms: roomManager.stats(),
+        matches: matchManager.stats(),
         sessions: sessions.size,
         connections: sockets.size,
       });
@@ -239,7 +271,9 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       if (conn.superseded) return;
       const userId = conn.session?.userId;
       if (!userId) return;
-      if (connections.get(userId) === conn) connections.delete(userId);
+      // A newer socket may already own this session; never mark it disconnected.
+      if (connections.get(userId) !== conn) return;
+      connections.delete(userId);
       roomManager.markDisconnected(userId);
     });
   });
@@ -355,7 +389,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
           conn.sendError("not_in_room", "Join a room before submitting moves.", { requestId });
           return;
         }
-        conn.sendError("round_not_active", "No round is active yet.", { requestId });
+        matchManager.handleMove(room, session.userId, message.roundId, message.move);
         return;
       }
       case "useSabotage": {
@@ -364,9 +398,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
           conn.sendError("not_in_room", "Join a room before using sabotage.", { requestId });
           return;
         }
-        conn.sendError("sabotage_unavailable", "Sabotage unlocks during a match.", {
-          requestId,
-        });
+        matchManager.handleSabotage(room, session.userId, message.sabotageType, message.targetId);
         return;
       }
       default: {
@@ -432,7 +464,8 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     });
 
     // If the session still owns a room seat inside the grace window, resync it.
-    roomManager.reconnect(session.userId);
+    const room = roomManager.reconnect(session.userId);
+    if (room) matchManager.resume(room, session.userId);
   }
 
   function identityOf(session: Session): Identity {
@@ -513,6 +546,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       });
     }
 
+    matchManager.close();
     roomManager.destroy();
     sessions.sweep();
   }
@@ -521,6 +555,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     httpServer,
     wss,
     roomManager,
+    matchManager,
     sessions,
     logger,
     config,

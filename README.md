@@ -4,7 +4,8 @@ A real-time, 4-player multiplayer game that teaches Data Structures & Algorithms
 players **perform** algorithms — not answer quizzes. Every puzzle is generated from a seed,
 every move is validated by an authoritative server, and every mistake comes with an explanation.
 
-> **Status:** Phase 2 (round engines) complete. Built in phases; see [Roadmap](#roadmap).
+> **Status:** Phase 3 (match state machine, scoring, sabotage) complete. Built in phases; see
+> [Roadmap](#roadmap).
 
 ---
 
@@ -63,21 +64,24 @@ npm run dev               # shared watcher + WS server + Vite client
 
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, auth/reconnect,
-lobby flows, host transfer, rate limits, health, room cleanup, and all five round engines
-(127 tests at the end of Phase 2: 68 transport + 59 engine).
+lobby flows, host transfer, rate limits, health, room cleanup, all five round engines, and complete
+live matches (134 tests at the end of Phase 3: 75 transport/match + 59 engine).
 
 ## Environment variables
 
-| Variable        | Used by | Purpose                                        |
-| --------------- | ------- | ---------------------------------------------- |
-| `HOST`          | server  | Bind address (default `0.0.0.0`)               |
-| `PORT`          | server  | HTTP/WS listen port (default 8080)             |
-| `WS_PATH`       | server  | WebSocket upgrade path (default `/ws`)         |
-| `LOG_LEVEL`     | server  | `debug` / `info` / `warn` / `error` / `silent` |
-| `CLIENT_ORIGIN` | server  | Comma-separated origin allowlist (empty = any) |
-| `JWT_SECRET`    | server  | HMAC secret for session tokens (Phase 4)       |
-| `MONGODB_URI`   | server  | Atlas connection string (empty = memory-only)  |
-| `VITE_WS_URL`   | client  | Public WebSocket URL                           |
+| Variable                    | Used by | Purpose                                         |
+| --------------------------- | ------- | ----------------------------------------------- |
+| `HOST`                      | server  | Bind address (default `0.0.0.0`)                |
+| `PORT`                      | server  | HTTP/WS listen port (default 8080)              |
+| `WS_PATH`                   | server  | WebSocket upgrade path (default `/ws`)          |
+| `LOG_LEVEL`                 | server  | `debug` / `info` / `warn` / `error` / `silent`  |
+| `CLIENT_ORIGIN`             | server  | Comma-separated origin allowlist (empty = any)  |
+| `JWT_SECRET`                | server  | HMAC secret for session tokens (Phase 4)        |
+| `MONGODB_URI`               | server  | Atlas connection string (empty = memory-only)   |
+| `MATCH_COUNTDOWN_MS`        | server  | Countdown before each round (default 3000)      |
+| `MATCH_ROUND_END_MS`        | server  | Standings display between rounds (default 4000) |
+| `MATCH_ROUND_TIME_LIMIT_MS` | server  | Optional fixed limit for every round            |
+| `VITE_WS_URL`               | client  | Public WebSocket URL                            |
 
 Never commit `.env` or real secrets. `.env.example` contains placeholders only.
 
@@ -98,7 +102,7 @@ Connection flow:
 2. Send `auth` with a guest `name`, or a `token` from a previous `session`.
 3. Server replies with `session` (opaque token, user id, expiry).
 4. `createRoom` / `joinRoom` / `quickMatch`; the server broadcasts `roomState` to members.
-5. `ready` toggles readiness; `allReady` becomes true with four connected, ready players.
+5. `ready` toggles readiness; the match auto-starts when all four connected players are ready.
 
 Operational guarantees implemented in Phase 1:
 
@@ -111,9 +115,30 @@ Operational guarantees implemented in Phase 1:
 - `roomState.revision` is monotonic so clients can discard out-of-order snapshots.
 - `GET /health` returns protocol, uptime, room/player counts. No secrets are logged or served.
 
-`moveResult`, `roundStart`, `countdown`, `scoreUpdate`, `roundEnd`, and `sabotageApplied` are
-versioned now and become active in Phase 3. Until the match state machine is wired, moves return
-`round_not_active`.
+## Match state machine (Phase 3)
+
+[`matchManager.ts`](packages/server/src/matchManager.ts) owns every live match: five rounds in fixed
+order (`maze → stack → tree → dp → sort`), countdowns, timers, scores, streaks, lives, sabotage, and
+final placements. Clients never compute a score or advance a round; they send `submitMove` /
+`useSabotage` intents for the active `roundId` and receive projections.
+
+- **Round lifecycle:** `countdown` → `roundStart` → `playing` → `roundEnd`; the next countdown starts
+  after a short standings display. The fifth `roundEnd` is followed by `matchEnd`.
+- **Scoring:** a correct move is `10×difficulty + min(streak−1, 4)×difficulty`. A wrong move costs one
+  of three lives, resets the streak, and records the engine's explanation. Completion adds
+  `100×difficulty + round(timeRemaining ÷ timeLimit × 100×difficulty)` plus `[50, 30, 15, 0]×difficulty`
+  for finishing first through fourth.
+- **Elimination:** at zero lives a player becomes a spectator for the rest of the match.
+- **Sabotage:** one use per player per round, never on yourself, only while a round is playing.
+  `fogOfWar` and `hintShield` are 10s informational effects; `complexityTax` halves points for 12s;
+  `memoryLeak` immediately removes `20×difficulty` from the target's current-round points.
+- **Provisional ratings:** 4 players `[+20, +6, −6, −20]`, 3 `[+15, 0, −15]`, 2 `[+12, −12]`. Phase 4
+  persists real Elo values; Phase 3 only broadcasts deltas.
+- **Reconnect:** a session that resumes inside the 30s grace window gets the current `roundStart`
+  (puzzle), `scoreUpdate`, and any active sabotage effects replayed, so a refresh does not lose the
+  match.
+- **Memory-only:** no database writes occur during a match; Phase 4 adds the single match insert and
+  one bulk rating write at `matchEnd`.
 
 ## Round engines (Phase 2)
 
@@ -142,7 +167,7 @@ seeds, solutions, traces, and dependency maps never leave the server.
 | 0     | Monorepo scaffold, TS, lint/format, tests, scripts                     | ✅     |
 | 1     | WS server, rooms, lobby, reconnect, zod protocol                       | ✅     |
 | 2     | Maze Runner, Stack Overflow, Tree Surgeon, Table Filler, Sort Showdown | ✅     |
-| 3     | Scoring, streaks, sabotage, round/match state machine                  | ⬜     |
+| 3     | Scoring, streaks, sabotage, round/match state machine                  | ✅     |
 | 4     | Atlas, auth, Elo, end-of-match writes                                  | ⬜     |
 | 5     | Cached leaderboards and rank                                           | ⬜     |
 | 6     | React client, canvas visuals, post-match review                        | ⬜     |

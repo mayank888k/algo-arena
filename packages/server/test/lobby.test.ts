@@ -130,13 +130,15 @@ describe("room lobby", () => {
     expect(roomOf(guests[0]!).allReady).toBe(false);
 
     await actAndSync(guests, 3, { v: PROTOCOL_VERSION, type: "ready", ready: true });
+    // The fourth ready auto-starts the match: drain the countdown snapshot.
+    await Promise.all(guests.map((guest) => guest.client.next("roomState")));
     for (const guest of guests) {
+      expect(roomOf(guest).phase).toBe("countdown");
       expect(roomOf(guest).allReady).toBe(true);
       expect(roomOf(guest).players.every((player) => player.ready)).toBe(true);
     }
-
-    await actAndSync(guests, 0, { v: PROTOCOL_VERSION, type: "ready", ready: false });
-    expect(roomOf(guests[0]!).allReady).toBe(false);
+    const countdown = await guests[0]!.client.next("countdown");
+    expect(countdown.roundIndex).toBe(0);
   });
 
   it("transfers host on leave and closes an empty room", async () => {

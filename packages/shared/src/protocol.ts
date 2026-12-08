@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  MAX_LIVES,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
   PROTOCOL_VERSION,
@@ -72,6 +73,7 @@ export const publicPlayerSchema = z
     isHost: z.boolean(),
     score: z.number().nonnegative(),
     streak: z.number().int().nonnegative(),
+    lives: z.number().int().min(0).max(MAX_LIVES),
     placement: z.number().int().positive().nullable(),
   })
   .strict();

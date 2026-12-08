@@ -91,6 +91,7 @@ describe("protocol v1 — server messages", () => {
     isHost: true,
     score: 0,
     streak: 0,
+    lives: 3,
     placement: null,
   };
 
