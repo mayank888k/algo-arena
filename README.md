@@ -4,7 +4,7 @@ A real-time, 4-player multiplayer game that teaches Data Structures & Algorithms
 players **perform** algorithms — not answer quizzes. Every puzzle is generated from a seed,
 every move is validated by an authoritative server, and every mistake comes with an explanation.
 
-> **Status:** Phase 1 (server core) complete. Built in phases; see [Roadmap](#roadmap).
+> **Status:** Phase 2 (round engines) complete. Built in phases; see [Roadmap](#roadmap).
 
 ---
 
@@ -63,7 +63,8 @@ npm run dev               # shared watcher + WS server + Vite client
 
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, auth/reconnect,
-lobby flows, host transfer, rate limits, health, and room cleanup (68 tests at the end of Phase 1).
+lobby flows, host transfer, rate limits, health, room cleanup, and all five round engines
+(127 tests at the end of Phase 2: 68 transport + 59 engine).
 
 ## Environment variables
 
@@ -111,7 +112,28 @@ Operational guarantees implemented in Phase 1:
 - `GET /health` returns protocol, uptime, room/player counts. No secrets are logged or served.
 
 `moveResult`, `roundStart`, `countdown`, `scoreUpdate`, `roundEnd`, and `sabotageApplied` are
-versioned now and become active in Phases 2–3; until then moves return `round_not_active`.
+versioned now and become active in Phase 3. Until the match state machine is wired, moves return
+`round_not_active`.
+
+## Round engines (Phase 2)
+
+Each round is a pure, seeded engine in [`packages/server/src/rounds`](packages/server/src/rounds):
+`generate(seed, difficulty)` returns a **public puzzle** plus a **server-only solution**, and
+`validate(puzzle, solution, progress, move)` returns the next immutable progress snapshot or an
+explanation. Public shapes live in [`packages/shared/src/puzzles.ts`](packages/shared/src/puzzles.ts);
+seeds, solutions, traces, and dependency maps never leave the server.
+
+| Round          | Teaches       | Player does                                                     | Validation                                                            |
+| -------------- | ------------- | --------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Maze Runner    | Graphs        | Visits every node in BFS, DFS, or Dijkstra order                | Queue layers, DFS path/backtracking, minimum tentative distance       |
+| Stack Overflow | Stacks/queues | Routes arrivals and releases items to match a target output     | LIFO/FIFO/deque ends, capacities, exact output prefix                 |
+| Tree Surgeon   | Trees         | Builds a BST, rebalances an AVL tree, or bubbles a min-heap     | Exact parent/side, required AVL rotation plan, heap swaps only upward |
+| Table Filler   | DP            | Fills a knapsack or LCS table in any valid dependency order     | Every recurrence dependency must already be filled                    |
+| Sort Showdown  | Sorting       | Picks the best algorithm for a profile, then predicts the array | Profile→algorithm fit and exact state after N documented steps        |
+
+- Difficulty (1–5) is derived from rating (`<1100`…`≥1700`) and controls size/time limits.
+- All randomness uses a deterministic mulberry32 `Rng`, so the same seed reproduces a puzzle.
+- Progress is immutable: clients receive only validated `moveResult` outcomes, never solutions.
 
 ## Roadmap
 
@@ -119,7 +141,7 @@ versioned now and become active in Phases 2–3; until then moves return `round_
 | ----- | ---------------------------------------------------------------------- | ------ |
 | 0     | Monorepo scaffold, TS, lint/format, tests, scripts                     | ✅     |
 | 1     | WS server, rooms, lobby, reconnect, zod protocol                       | ✅     |
-| 2     | Maze Runner, Stack Overflow, Tree Surgeon, Table Filler, Sort Showdown | ⬜     |
+| 2     | Maze Runner, Stack Overflow, Tree Surgeon, Table Filler, Sort Showdown | ✅     |
 | 3     | Scoring, streaks, sabotage, round/match state machine                  | ⬜     |
 | 4     | Atlas, auth, Elo, end-of-match writes                                  | ⬜     |
 | 5     | Cached leaderboards and rank                                           | ⬜     |
