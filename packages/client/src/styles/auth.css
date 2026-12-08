@@ -1,0 +1,330 @@
+/* ==========================================================================
+   Auth / landing
+   ========================================================================== */
+
+.auth {
+  position: relative;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+  gap: clamp(24px, 5vw, 72px);
+  align-items: center;
+  padding: clamp(28px, 5vw, 72px) clamp(20px, 6vw, 92px);
+  overflow: hidden;
+}
+
+.auth::before {
+  content: "";
+  position: absolute;
+  top: -18%;
+  left: -10%;
+  width: 70vw;
+  height: 70vw;
+  max-width: 900px;
+  max-height: 900px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(139, 124, 255, 0.22), transparent 62%);
+  pointer-events: none;
+}
+
+.auth__brand {
+  position: relative;
+  max-width: 720px;
+  animation: rise-in 0.6s var(--ease) both;
+}
+
+.auth__logo-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: clamp(24px, 4vw, 46px);
+}
+
+.auth__logo-row .eyebrow {
+  margin-bottom: 2px;
+}
+
+.auth__wordmark {
+  font-size: clamp(1.5rem, 2.4vw, 2rem);
+  letter-spacing: -0.03em;
+}
+
+.auth__headline {
+  font-size: clamp(2.7rem, 6.4vw, 5.2rem);
+  line-height: 0.94;
+  letter-spacing: -0.045em;
+  margin-bottom: 20px;
+}
+
+.auth__headline span {
+  background: linear-gradient(100deg, #a78bfa 0%, #22d3ee 52%, #a3e635 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.auth__lede {
+  max-width: 47ch;
+  color: var(--text-soft);
+  font-size: clamp(0.95rem, 1.2vw, 1.06rem);
+  line-height: 1.6;
+}
+
+.auth__rounds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin: clamp(22px, 3vw, 32px) 0;
+}
+
+.round-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.round-pill__glyph {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--accent);
+  font-size: 0.72rem;
+}
+
+.auth__proof {
+  display: flex;
+  flex-wrap: wrap;
+  gap: clamp(18px, 3.6vw, 42px);
+  padding-top: clamp(20px, 3vw, 30px);
+  border-top: 1px solid var(--border);
+}
+
+.auth__proof > div {
+  display: grid;
+  gap: 2px;
+}
+
+.auth__proof strong {
+  font-size: clamp(1.5rem, 2.4vw, 2rem);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.auth__proof span {
+  color: var(--muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.auth__float {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px 9px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(15, 21, 40, 0.86);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(12px);
+  font-size: 0.76rem;
+  animation: float 7s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.auth__float span {
+  display: grid;
+  line-height: 1.2;
+}
+
+.auth__float strong {
+  font-size: 0.78rem;
+}
+
+.auth__float small {
+  color: var(--success);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.auth__float--one {
+  top: 40%;
+  right: -2%;
+  animation-delay: -2s;
+}
+
+.auth__float--two {
+  right: 12%;
+  bottom: 2%;
+  padding: 10px 15px;
+  color: var(--text-soft);
+  gap: 8px;
+}
+
+.auth__float--two svg {
+  color: var(--accent-2);
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-12px);
+  }
+}
+
+/* Right-hand panel */
+
+.auth__panel {
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+  animation: rise-in 0.7s var(--ease) both;
+}
+
+.auth-card {
+  width: min(440px, 100%);
+  padding: clamp(20px, 3vw, 30px);
+}
+
+.auth-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.auth-card__head h2 {
+  font-size: clamp(1.55rem, 2.4vw, 1.95rem);
+}
+
+.auth-card__fine {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 0.77rem;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.auth-form {
+  display: grid;
+  gap: 13px;
+  margin-top: 16px;
+}
+
+.auth-form .button {
+  margin-top: 4px;
+  width: 100%;
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: rgba(6, 10, 22, 0.55);
+}
+
+.segmented__item {
+  padding: 8px 6px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  transition:
+    color 0.18s var(--ease),
+    background 0.18s var(--ease),
+    border-color 0.18s var(--ease);
+}
+
+.segmented__item:hover {
+  color: var(--text-soft);
+}
+
+.segmented__item.is-active {
+  background: rgba(139, 124, 255, 0.18);
+  border-color: rgba(139, 124, 255, 0.38);
+  color: #e2deff;
+  box-shadow: 0 6px 16px -10px rgba(99, 102, 241, 0.9);
+}
+
+.auth__footer {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-align: center;
+}
+
+@media (max-width: 960px) {
+  .auth {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding-top: 48px;
+    padding-bottom: 48px;
+  }
+
+  .auth__brand {
+    max-width: 640px;
+  }
+
+  .auth__headline {
+    font-size: clamp(2.6rem, 9vw, 4rem);
+  }
+
+  .auth__float {
+    display: none;
+  }
+
+  .auth__panel {
+    justify-items: stretch;
+  }
+
+  .auth-card {
+    width: 100%;
+    max-width: 520px;
+    margin: 0 auto;
+  }
+
+  .auth__footer {
+    text-align: center;
+  }
+}
+
+@media (max-width: 560px) {
+  .auth {
+    padding: 30px 16px 44px;
+  }
+
+  .auth__proof {
+    gap: 18px 24px;
+  }
+
+  .segmented {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auth__rounds {
+    gap: 7px;
+  }
+
+  .round-pill {
+    font-size: 0.72rem;
+  }
+}

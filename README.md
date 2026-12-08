@@ -4,7 +4,7 @@ A real-time, 4-player multiplayer game that teaches Data Structures & Algorithms
 players **perform** algorithms — not answer quizzes. Every puzzle is generated from a seed,
 every move is validated by an authoritative server, and every mistake comes with an explanation.
 
-> **Status:** Phase 5 (cached leaderboards and rank) complete. Built in phases; see
+> **Status:** Phase 6 (modern real-time React client) complete. Built in phases; see
 > [Roadmap](#roadmap).
 
 ---
@@ -13,7 +13,7 @@ every move is validated by an authoritative server, and every mistake comes with
 
 | Layer      | Choice                                                           |
 | ---------- | ---------------------------------------------------------------- |
-| Frontend   | React + Vite + TypeScript, Canvas renderers                      |
+| Frontend   | React + Vite + TypeScript, SVG/CSS motion                        |
 | Realtime   | Node + TypeScript + `ws` (plain WebSockets, host-portable)       |
 | Database   | MongoDB Atlas free cluster, official `mongodb` driver            |
 | Auth       | Email + bcrypt, JWT; guest play supported                        |
@@ -52,15 +52,16 @@ npm run dev               # shared watcher + WS server + Vite client
 
 ## Scripts
 
-| Command              | What it does                               |
-| -------------------- | ------------------------------------------ |
-| `npm run dev`        | Shared watcher + server + client           |
-| `npm run build`      | Build shared, then server, then client     |
-| `npm test`           | Run all unit tests with Vitest             |
-| `npm run test:watch` | Vitest in watch mode                       |
-| `npm run typecheck`  | Strict TypeScript checks for every package |
-| `npm run lint`       | ESLint (flat config)                       |
-| `npm run format`     | Prettier write                             |
+| Command                | What it does                               |
+| ---------------------- | ------------------------------------------ |
+| `npm run dev`          | Shared watcher + server + client           |
+| `npm run build`        | Build shared, then server, then client     |
+| `npm test`             | Run all unit tests with Vitest             |
+| `npm run test:watch`   | Vitest in watch mode                       |
+| `npm run typecheck`    | Strict TypeScript checks for every package |
+| `npm run lint`         | ESLint (flat config)                       |
+| `npm run format`       | Prettier write                             |
+| `npm run format:check` | Verify formatting without writing          |
 
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, auth/reconnect,
@@ -198,6 +199,34 @@ leaderboard request loads it lazily; requests never scan the database.
   and backs off for up to 5s instead of hot-looping Atlas. A failed personal-rank lookup still returns
   the cached page with `you: null`.
 
+## Client (Phase 6)
+
+[`packages/client`](packages/client) is a single React 19 + Vite app. The whole session lives in one
+`GameProvider` ([`state/GameContext.tsx`](packages/client/src/state/GameContext.tsx)) that owns the
+WebSocket, re-authentication, room/round/score projections, leaderboard, sabotage effects, toasts, and
+the live feed. Screens are chosen from server state, never from a client-side router.
+
+- **Screens:** boot/session restore, auth (guest, sign in, create account), home dashboard, private
+  lobby, live match HUD, five round boards, and post-match results with podium and Elo deltas.
+- **Round visuals:** SVG maze and tree canvases with keyboard-selectable nodes; DOM/CSS stack, queue,
+  deque, DP-grid, and sort-prediction boards. All five views mirror server validation but only show a
+  move as applied after `moveResult.ok`, so a rejected move never desynchronizes the board.
+- **Modern UI:** a dark glass design system split across [`src/styles`](packages/client/src/styles)
+  (tokens, surfaces, gradient accents, responsive layouts, reduced-motion support). No external fonts,
+  images, or UI libraries. `color-mix()` and `backdrop-filter` target current evergreen browsers.
+- **Realtime UX:** connection badge, automatic reconnect with token re-auth, new-socket takeover
+  handling, countdowns, round-end standings, sabotage toasts and filters, score flashes, and a live
+  event feed. `?room=CODE` invite links auto-join once the session is restored.
+- **Dev and deploy:** in development the client connects to the same origin and Vite proxies `/ws` and
+  `/health` to `localhost:8080`. For a split frontend/backend deploy, set `VITE_WS_URL` at build time
+  (for example `wss://arena.example.com/ws`).
+
+Verification at the end of Phase 6: `typecheck`, `lint`, `format:check`, all 156 server/shared tests, and
+the production client build are green. A headless-Chrome smoke run opened four isolated browser
+contexts, authenticated four guests, created and joined a room, readied all four seats, and observed the
+full `maze → stack → tree → dp → sort → results` sequence with **no console errors**. Round timers were
+shortened with `MATCH_*_MS` env vars for that run. Client unit tests are not added yet.
+
 ## Round engines (Phase 2)
 
 Each round is a pure, seeded engine in [`packages/server/src/rounds`](packages/server/src/rounds):
@@ -228,7 +257,7 @@ seeds, solutions, traces, and dependency maps never leave the server.
 | 3     | Scoring, streaks, sabotage, round/match state machine                  | ✅     |
 | 4     | Atlas, auth, Elo, end-of-match writes                                  | ✅     |
 | 5     | Cached leaderboards and rank                                           | ✅     |
-| 6     | React client, canvas visuals, post-match review                        | ⬜     |
+| 6     | React client, live round visuals, post-match results                   | ✅     |
 | 7     | Hardening: rate limits, load test, leak checks                         | ⬜     |
 | 8     | Deployment (Netlify Server + Atlas) and smoke test                     | ⬜     |
 | 9     | Final report                                                           | ⬜     |
