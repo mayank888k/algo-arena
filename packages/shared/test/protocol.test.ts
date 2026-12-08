@@ -65,6 +65,13 @@ describe("protocol v1 — client messages", () => {
     ).toBe(false);
   });
 
+  it("parses a leaderboard request", () => {
+    const result = parseClientMessage({ v: 1, type: "leaderboard", requestId: "lb-1" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data).toMatchObject({ type: "leaderboard", requestId: "lb-1" });
+  });
+
   it("rejects unknown keys instead of silently accepting them", () => {
     expect(parseClientMessage({ v: 1, type: "createRoom", admin: true }).ok).toBe(false);
   });
@@ -140,6 +147,50 @@ describe("protocol v1 — server messages", () => {
     expect(parseServerMessage({ v: 1, type: "error", code: "wat", message: "nope" }).ok).toBe(
       false,
     );
+  });
+
+  it("round-trips a leaderboard page with a nullable personal standing", () => {
+    const entry = {
+      playerId: "u_1",
+      name: "Ada",
+      rank: 1,
+      rating: 1_500,
+      gamesPlayed: 7,
+      wins: 3,
+    };
+    const result = parseServerMessage({
+      v: 1,
+      type: "leaderboard",
+      entries: [entry],
+      you: entry,
+      refreshedAt: 1_700_000_000_000,
+      nextRefreshAt: 1_700_000_045_000,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.data.type !== "leaderboard") return;
+    expect(result.data.you?.name).toBe("Ada");
+
+    expect(
+      parseServerMessage({
+        v: 1,
+        type: "leaderboard",
+        entries: [],
+        you: null,
+        refreshedAt: 0,
+        nextRefreshAt: 1,
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      parseServerMessage({
+        v: 1,
+        type: "leaderboard",
+        entries: [{ ...entry, rank: 0 }],
+        you: null,
+        refreshedAt: 0,
+        nextRefreshAt: 1,
+      }).ok,
+    ).toBe(false);
   });
 });
 

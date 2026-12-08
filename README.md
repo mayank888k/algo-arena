@@ -4,8 +4,8 @@ A real-time, 4-player multiplayer game that teaches Data Structures & Algorithms
 players **perform** algorithms — not answer quizzes. Every puzzle is generated from a seed,
 every move is validated by an authoritative server, and every mistake comes with an explanation.
 
-> **Status:** Phase 4 (accounts, JWT sessions, Atlas persistence, real Elo) complete. Built in
-> phases; see [Roadmap](#roadmap).
+> **Status:** Phase 5 (cached leaderboards and rank) complete. Built in phases; see
+> [Roadmap](#roadmap).
 
 ---
 
@@ -65,7 +65,8 @@ npm run dev               # shared watcher + WS server + Vite client
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, auth/reconnect,
 lobby flows, host transfer, rate limits, health, room cleanup, all five round engines, accounts and
-JWT resume, Elo math, persistence, and complete live matches (147 tests at the end of Phase 4).
+JWT resume, Elo math, persistence, leaderboard caching/rank, and complete live matches (156 tests at
+the end of Phase 5).
 
 ## Environment variables
 
@@ -80,6 +81,7 @@ JWT resume, Elo math, persistence, and complete live matches (147 tests at the e
 | `MONGODB_URI`               | server  | Atlas connection string (empty = memory-only)                 |
 | `MONGODB_DB`                | server  | Database name (default `algo_arena`)                          |
 | `BCRYPT_ROUNDS`             | server  | Password hash cost, 4–15 (default 10)                         |
+| `LEADERBOARD_REFRESH_MS`    | server  | Leaderboard cache lifetime (default 45000)                    |
 | `MATCH_COUNTDOWN_MS`        | server  | Countdown before each round (default 3000)                    |
 | `MATCH_ROUND_END_MS`        | server  | Standings display between rounds (default 4000)               |
 | `MATCH_ROUND_TIME_LIMIT_MS` | server  | Optional fixed limit for every round                          |
@@ -93,10 +95,10 @@ The wire contract lives in [`packages/shared/src/protocol.ts`](packages/shared/s
 zod discriminated unions. Every frame is `{ v: 1, type, ...payload }`; mismatched versions get an
 `unsupported_version` error with `serverVersion`, and unknown keys are rejected.
 
-| Direction       | Messages                                                                                                                           |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Client → server | `auth`, `createRoom`, `joinRoom`, `quickMatch`, `ready`, `submitMove`, `useSabotage`, `leave`                                      |
-| Server → client | `session`, `roomState`, `countdown`, `roundStart`, `moveResult`, `scoreUpdate`, `sabotageApplied`, `roundEnd`, `matchEnd`, `error` |
+| Direction       | Messages                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Client → server | `auth`, `createRoom`, `joinRoom`, `quickMatch`, `ready`, `submitMove`, `useSabotage`, `leave`, `leaderboard`                                      |
+| Server → client | `session`, `roomState`, `countdown`, `roundStart`, `moveResult`, `scoreUpdate`, `sabotageApplied`, `roundEnd`, `matchEnd`, `leaderboard`, `error` |
 
 Connection flow:
 
@@ -171,10 +173,30 @@ leaves the request handler and is never logged.
 - **Elo:** every pair of players is compared; lower placement wins, ties draw. `K=32`, deltas are
   rounded, adjusted to sum to zero, and applied with a floor of 100. Registered sessions are refreshed
   so the next match uses the new rating.
+- **Leaderboard invalidation:** after the rating write succeeds, the cached page is marked dirty so the
+  next request reloads without waiting for the full refresh window.
 
 Without an Atlas URI the game is fully playable but leaderboard history resets on restart. With Atlas,
 the server creates the `users` and `matches` indexes on startup and fails fast if the cluster is
 unreachable.
+
+## Leaderboards (Phase 5)
+
+[`leaderboard.ts`](packages/server/src/leaderboard.ts) keeps the top 100 registered players in process
+memory and refreshes the page in the background every **45s** (`LEADERBOARD_REFRESH_MS`). The first
+leaderboard request loads it lazily; requests never scan the database.
+
+- **Transport:** send `{ type: "leaderboard" }` after authentication. The server replies with the top
+  page, `you`, `refreshedAt`, and `nextRefreshAt`.
+- **Rank:** `you` is included even when the caller is outside the top 100. That lookup uses the
+  `{ rating: -1, updatedAt: 1 }` index and is cached for the same window. Guests get `you: null`.
+- **Freshness:** a successful match write marks the cache dirty, so the next request sees the new
+  ratings immediately; the 45s timer keeps it current even with no traffic.
+- **Ties:** equal ratings are ordered by who reached the rating first (`updatedAt`); exact ties share a
+  rank.
+- **Failure behavior:** a failed refresh keeps serving the last good page, logs without player data,
+  and backs off for up to 5s instead of hot-looping Atlas. A failed personal-rank lookup still returns
+  the cached page with `you: null`.
 
 ## Round engines (Phase 2)
 
@@ -205,7 +227,7 @@ seeds, solutions, traces, and dependency maps never leave the server.
 | 2     | Maze Runner, Stack Overflow, Tree Surgeon, Table Filler, Sort Showdown | ✅     |
 | 3     | Scoring, streaks, sabotage, round/match state machine                  | ✅     |
 | 4     | Atlas, auth, Elo, end-of-match writes                                  | ✅     |
-| 5     | Cached leaderboards and rank                                           | ⬜     |
+| 5     | Cached leaderboards and rank                                           | ✅     |
 | 6     | React client, canvas visuals, post-match review                        | ⬜     |
 | 7     | Hardening: rate limits, load test, leak checks                         | ⬜     |
 | 8     | Deployment (Netlify Server + Atlas) and smoke test                     | ⬜     |
@@ -217,7 +239,8 @@ Designed around hard free limits:
 
 - One server instance → all live room state is in process memory.
 - MongoDB free tier → **zero writes mid-match**, one match insert + one bulkWrite at end.
-- Leaderboards cached in memory, refreshed every 45s (no per-request DB scan).
+- Leaderboards cached in memory, refreshed every 45s (no per-request DB scan); after a match the next
+  request reloads the page, and personal ranks outside the top 100 use one indexed lookup per window.
 - No polling of serverless functions for state; WebSockets only.
 
 ## License

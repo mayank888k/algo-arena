@@ -67,6 +67,12 @@ export class DuplicateEmailError extends Error {
   }
 }
 
+export interface UserStanding {
+  /** 1-based rank among registered players; ties share a rank. */
+  rank: number;
+  user: UserRecord;
+}
+
 export interface Persistence {
   readonly driver: "memory" | "mongo";
   init(): Promise<void>;
@@ -77,6 +83,8 @@ export interface Persistence {
   /** Exactly one match insert plus one ratings bulkWrite. */
   recordMatch(match: MatchRecord, ratingUpdates: RatingUpdate[]): Promise<void>;
   getTopUsers(limit: number): Promise<UserRecord[]>;
+  /** Rank for a registered user, using the same ordering as getTopUsers. */
+  getUserStanding(userId: string): Promise<UserStanding | null>;
 }
 
 function normalizeEmail(email: string): string {
@@ -146,6 +154,18 @@ export class MemoryPersistence implements Persistence {
       .slice(0, Math.max(0, limit));
   }
 
+  async getUserStanding(userId: string): Promise<UserStanding | null> {
+    const user = this.usersById.get(userId);
+    if (!user || user.isGuest) return null;
+    const better = [...this.usersById.values()].filter(
+      (other) =>
+        other.userId !== user.userId &&
+        (other.rating > user.rating ||
+          (other.rating === user.rating && other.updatedAt < user.updatedAt)),
+    ).length;
+    return { rank: better + 1, user };
+  }
+
   getMatches(): readonly MatchRecord[] {
     return this.matchRecords;
   }
@@ -200,7 +220,7 @@ export class MongoPersistence implements Persistence {
       { email: 1 },
       { unique: true, partialFilterExpression: { email: { $type: "string" } } },
     );
-    await this.users.createIndex({ rating: -1 });
+    await this.users.createIndex({ rating: -1, updatedAt: 1 });
     await this.matches.createIndex({ endedAt: -1 });
   }
 
@@ -286,6 +306,19 @@ export class MongoPersistence implements Persistence {
       .limit(Math.max(0, limit))
       .toArray();
     return docs.map(docToUser);
+  }
+
+  async getUserStanding(userId: string): Promise<UserStanding | null> {
+    const doc = await this.userCollection().findOne({ _id: userId });
+    if (!doc || doc.isGuest) return null;
+    const better = await this.userCollection().countDocuments({
+      isGuest: false,
+      $or: [
+        { rating: { $gt: doc.rating } },
+        { rating: doc.rating, updatedAt: { $lt: doc.updatedAt } },
+      ],
+    });
+    return { rank: better + 1, user: docToUser(doc) };
   }
 }
 

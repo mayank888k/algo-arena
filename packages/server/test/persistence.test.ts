@@ -102,6 +102,12 @@ describe("MemoryPersistence", () => {
       wins: 0,
     });
     expect((await memory.getTopUsers(10)).map((user) => user.userId)).toEqual(["u_ada", "u_grace"]);
+    expect(await memory.getUserStanding("u_ada")).toMatchObject({
+      rank: 1,
+      user: { userId: "u_ada", rating: 1_216 },
+    });
+    expect(await memory.getUserStanding("u_grace")).toMatchObject({ rank: 2 });
+    expect(await memory.getUserStanding("u_missing")).toBeNull();
   });
 
   it("selects the Mongo driver only when a URI is configured", async () => {

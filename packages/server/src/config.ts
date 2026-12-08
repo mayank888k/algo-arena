@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_BYTES, SESSION_TTL_MS } from "@algo-arena/shared";
+import { LEADERBOARD_REFRESH_MS, MAX_MESSAGE_BYTES, SESSION_TTL_MS } from "@algo-arena/shared";
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
@@ -45,6 +45,8 @@ export interface ServerConfig {
   mongodbUri: string;
   mongodbDbName: string;
   bcryptRounds: number;
+  /** Leaderboard cache lifetime; refreshed in the background and on demand. */
+  leaderboardRefreshMs: number;
   logLevel: LogLevel;
   rateLimits: RateLimitConfig;
 }
@@ -72,6 +74,7 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   mongodbUri: "",
   mongodbDbName: "algo_arena",
   bcryptRounds: 10,
+  leaderboardRefreshMs: LEADERBOARD_REFRESH_MS,
   logLevel: "info",
   rateLimits: {
     messageBurst: 40,
@@ -154,6 +157,13 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     mongodbUri: env.MONGODB_URI?.trim() ?? "",
     mongodbDbName: env.MONGODB_DB?.trim() || DEFAULT_SERVER_CONFIG.mongodbDbName,
     bcryptRounds: intFromEnv(env, "BCRYPT_ROUNDS", DEFAULT_SERVER_CONFIG.bcryptRounds, 4, 15),
+    leaderboardRefreshMs: intFromEnv(
+      env,
+      "LEADERBOARD_REFRESH_MS",
+      DEFAULT_SERVER_CONFIG.leaderboardRefreshMs,
+      1_000,
+      600_000,
+    ),
     logLevel: logLevelFromEnv(env),
   };
 }

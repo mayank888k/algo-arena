@@ -21,6 +21,7 @@ import type { RawData, WebSocket } from "ws";
 import type { ServerConfig } from "./config.js";
 import { resolveServerConfig } from "./config.js";
 import { Connection } from "./connection.js";
+import { LeaderboardService } from "./leaderboard.js";
 import { createLogger } from "./log.js";
 import type { Logger } from "./log.js";
 import { MatchManager } from "./matchManager.js";
@@ -44,6 +45,7 @@ export interface GameServer {
   readonly matchManager: MatchManager;
   readonly sessions: SessionStore;
   readonly persistence: Persistence;
+  readonly leaderboard: LeaderboardService;
   readonly logger: Logger;
   readonly config: ServerConfig;
   listen(port?: number): Promise<number>;
@@ -102,6 +104,11 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
   const sessions = new SessionStore({
     ttlMs: config.sessionTtlMs,
     tokenIssuer: (principal) => tokenService.sign(principal),
+  });
+  const leaderboard = new LeaderboardService({
+    persistence,
+    logger,
+    refreshMs: config.leaderboardRefreshMs,
   });
 
   const httpServer = createServer(handleHttpRequest);
@@ -226,6 +233,10 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
 
     const write = persistence
       .recordMatch(match, ratingUpdates)
+      .then(() => {
+        // Ratings changed: let the next leaderboard request reload the page.
+        leaderboard.markDirty();
+      })
       .catch((error: unknown) => {
         logger.error("match_persist_failed", {
           code: result.roomCode,
@@ -287,6 +298,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
         matches: matchManager.stats(),
         sessions: sessions.size,
         connections: sockets.size,
+        leaderboard: leaderboard.stats(),
       });
       return;
     }
@@ -483,6 +495,10 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
         sendRoomState(conn, null);
         return;
       }
+      case "leaderboard": {
+        void sendLeaderboard(conn, session, requestId);
+        return;
+      }
       case "submitMove": {
         const room = roomManager.getRoomForUser(session.userId);
         if (!room) {
@@ -594,6 +610,31 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     // If the session still owns a room seat inside the grace window, resync it.
     const room = roomManager.reconnect(session.userId);
     if (room) matchManager.resume(room, session.userId);
+  }
+
+  async function sendLeaderboard(
+    conn: Connection,
+    session: Session,
+    requestId: string | undefined,
+  ): Promise<void> {
+    try {
+      const snapshot = await leaderboard.get();
+      const you = session.isGuest ? null : await leaderboard.standingFor(session.userId, snapshot);
+      conn.send({
+        v: PROTOCOL_VERSION,
+        type: "leaderboard",
+        entries: snapshot.entries,
+        you,
+        refreshedAt: snapshot.refreshedAt,
+        nextRefreshAt: snapshot.nextRefreshAt,
+      });
+    } catch (error) {
+      logger.error("leaderboard_request_failed", {
+        connectionId: conn.id,
+        error: error instanceof Error ? error.message : "unknown",
+      });
+      conn.sendError("internal", "Could not load the leaderboard.", { requestId });
+    }
   }
 
   async function handleAuth(
@@ -721,6 +762,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       await persistence.init();
       persistenceReady = true;
     }
+    leaderboard.start();
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => {
         httpServer.off("listening", onListening);
@@ -751,6 +793,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     closed = true;
     clearInterval(heartbeat);
     clearInterval(maintenance);
+    leaderboard.stop();
 
     for (const conn of [...sockets]) conn.terminate();
     sockets.clear();
@@ -790,6 +833,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     matchManager,
     sessions,
     persistence,
+    leaderboard,
     logger,
     config,
     listen,

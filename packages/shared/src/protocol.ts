@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  LEADERBOARD_SIZE,
   MAX_LIVES,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
@@ -191,6 +192,11 @@ export const useSabotageMessageSchema = z
 
 export const leaveMessageSchema = z.object({ ...clientBase, type: z.literal("leave") }).strict();
 
+/** Requests the cached public leaderboard plus the caller's own standing. */
+export const leaderboardRequestMessageSchema = z
+  .object({ ...clientBase, type: z.literal("leaderboard") })
+  .strict();
+
 export const clientMessageSchema = z.discriminatedUnion("type", [
   authMessageSchema,
   createRoomMessageSchema,
@@ -200,6 +206,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   submitMoveMessageSchema,
   useSabotageMessageSchema,
   leaveMessageSchema,
+  leaderboardRequestMessageSchema,
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
@@ -337,6 +344,32 @@ export const matchEndMessageSchema = z
   })
   .strict();
 
+export const leaderboardEntrySchema = z
+  .object({
+    playerId: idSchema,
+    name: z.string().min(1).max(MAX_NAME_LENGTH),
+    /** 1-based rank; ties share a rank. */
+    rank: z.number().int().positive(),
+    rating: z.number().nonnegative(),
+    gamesPlayed: z.number().int().nonnegative(),
+    wins: z.number().int().nonnegative(),
+  })
+  .strict();
+export type LeaderboardEntry = z.infer<typeof leaderboardEntrySchema>;
+
+export const leaderboardMessageSchema = z
+  .object({
+    ...serverBase,
+    type: z.literal("leaderboard"),
+    /** Top registered players, already ranked and sorted. */
+    entries: z.array(leaderboardEntrySchema).max(LEADERBOARD_SIZE),
+    /** The caller's rank even when outside the top 100; null for guests. */
+    you: leaderboardEntrySchema.nullable(),
+    refreshedAt: timestampSchema,
+    nextRefreshAt: timestampSchema,
+  })
+  .strict();
+
 export const errorMessageSchema = z
   .object({
     ...serverBase,
@@ -359,6 +392,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
   sabotageAppliedMessageSchema,
   roundEndMessageSchema,
   matchEndMessageSchema,
+  leaderboardMessageSchema,
   errorMessageSchema,
 ]);
 
@@ -375,6 +409,7 @@ export type SabotageAppliedMessage = Extract<ServerMessage, { type: "sabotageApp
 export type RoundEndMessage = Extract<ServerMessage, { type: "roundEnd" }>;
 export type MatchEndMessage = Extract<ServerMessage, { type: "matchEnd" }>;
 export type CountdownMessage = Extract<ServerMessage, { type: "countdown" }>;
+export type LeaderboardMessage = Extract<ServerMessage, { type: "leaderboard" }>;
 
 /* -------------------------------------------------------------------------- */
 /* Parsing helpers                                                             */

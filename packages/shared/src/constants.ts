@@ -31,6 +31,10 @@ export const WS_CLOSE_SESSION_REPLACED = 4002;
 /** Largest JSON text accepted from a client. Enforced before parsing. */
 export const MAX_MESSAGE_BYTES = 8 * 1024;
 
+/** Public leaderboard size and cache lifetime (no per-request database scans). */
+export const LEADERBOARD_SIZE = 100;
+export const LEADERBOARD_REFRESH_MS = 45_000;
+
 /** The five round kinds, in play order. */
 export const ROUND_KINDS = ["maze", "stack", "tree", "dp", "sort"] as const;
 export type RoundKind = (typeof ROUND_KINDS)[number];
