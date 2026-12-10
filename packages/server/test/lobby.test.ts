@@ -118,7 +118,7 @@ describe("room lobby", () => {
     expect((await overflow.client.next("error")).code).toBe("room_not_found");
   });
 
-  it("reports allReady and starts the match once two players are ready", async () => {
+  it("reports allReady without starting until the host asks", async () => {
     const { url } = await setup();
     const { guests } = await createCrew(url, 2);
 
@@ -126,16 +126,35 @@ describe("room lobby", () => {
     expect(roomOf(guests[0]!).allReady).toBe(false);
 
     await actAndSync(guests, 1, { v: PROTOCOL_VERSION, type: "ready", ready: true });
-    // The second ready auto-starts the match: drain the countdown snapshot.
-    await Promise.all(guests.map((guest) => guest.client.next("roomState")));
     for (const guest of guests) {
-      expect(roomOf(guest).phase).toBe("countdown");
+      // Readiness is informational: the room stays in the lobby until the host starts.
+      expect(roomOf(guest).phase).toBe("lobby");
       expect(roomOf(guest).allReady).toBe(true);
       expect(roomOf(guest).players.every((player) => player.ready)).toBe(true);
+    }
+
+    await actAndSync(guests, 0, { v: PROTOCOL_VERSION, type: "startMatch" });
+    for (const guest of guests) {
+      expect(roomOf(guest).phase).toBe("countdown");
     }
     const countdown = await guests[0]!.client.next("countdown");
     expect(countdown.durationMs).toBeGreaterThan(0);
     expect(countdown.startsAt).toBeGreaterThan(0);
+  });
+
+  it("only lets the host start, and never with fewer than two players", async () => {
+    const { url } = await setup();
+
+    // A lone player cannot start.
+    const solo = await createCrew(url, 1);
+    solo.guests[0]!.client.send({ v: PROTOCOL_VERSION, type: "startMatch" });
+    expect((await solo.guests[0]!.client.next("error")).code).toBe("not_enough_players");
+
+    // A non-host cannot start even with two players connected.
+    const { guests } = await createCrew(url, 2);
+    guests[1]!.client.send({ v: PROTOCOL_VERSION, type: "startMatch" });
+    expect((await guests[1]!.client.next("error")).code).toBe("not_host");
+    expect(roomOf(guests[0]!).phase).toBe("lobby");
   });
 
   it("transfers host on leave and closes an empty room", async () => {

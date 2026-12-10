@@ -532,6 +532,45 @@ strong {
   box-shadow: 0 0 0 3px rgba(139, 124, 255, 0.16);
 }
 
+.field__control {
+  position: relative;
+  display: grid;
+}
+
+.field__control input {
+  padding-right: 46px;
+}
+
+.field__toggle {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  transform: translateY(-50%);
+  cursor: pointer;
+  transition:
+    color 0.18s var(--ease),
+    background 0.18s var(--ease);
+}
+
+.field__toggle:hover {
+  color: var(--text);
+  background: rgba(139, 124, 255, 0.14);
+}
+
+.field__toggle:focus-visible {
+  outline: 2px solid rgba(139, 124, 255, 0.7);
+  outline-offset: 1px;
+}
+
 .form-error,
 .form-note {
   margin: 0;

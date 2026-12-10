@@ -151,6 +151,12 @@
   overflow: hidden;
 }
 
+.match-board--reveal {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
 .board-placeholder {
   display: grid;
   justify-items: center;

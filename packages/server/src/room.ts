@@ -57,12 +57,17 @@ export function bumpRoom(room: Room, now: number): void {
   room.updatedAt = now;
 }
 
-/** A match may start with any two or more connected players who are all ready. */
+/** Informational: every connected player has readied up (two or more). */
 export function isAllReady(room: Room): boolean {
   const players = [...room.players.values()];
   return (
     players.length >= MIN_PLAYERS && players.every((player) => player.ready && player.connected)
   );
+}
+
+/** The host may start once at least two players are connected. */
+export function canStartMatch(room: Room): boolean {
+  return [...room.players.values()].filter((player) => player.connected).length >= MIN_PLAYERS;
 }
 
 /** Public projection: no session tokens, no seeds, no answers. */

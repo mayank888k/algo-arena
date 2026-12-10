@@ -54,6 +54,11 @@ async function readyUp(guests: GuestClient[]): Promise<void> {
     guest.client.send({ v: PROTOCOL_VERSION, type: "ready", ready: true });
     await Promise.all(guests.map((member) => member.client.next("roomState")));
   }
+  // The host starts the match explicitly; the room snapshot is drained here.
+  const host = guests[0];
+  if (!host) throw new Error("missing host");
+  host.client.send({ v: PROTOCOL_VERSION, type: "startMatch" });
+  await Promise.all(guests.map((member) => member.client.next("roomState")));
 }
 
 async function leave(guest: GuestClient): Promise<void> {

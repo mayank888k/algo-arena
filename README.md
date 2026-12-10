@@ -125,10 +125,10 @@ The wire contract lives in [`packages/shared/src/protocol.ts`](packages/shared/s
 zod discriminated unions. Every frame is `{ v: 2, type, ...payload }`; mismatched versions get an
 `unsupported_version` error with `serverVersion`, and unknown keys are rejected.
 
-| Direction       | Messages                                                                                                             |
-| --------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Client → server | `auth`, `createRoom`, `joinRoom`, `quickMatch`, `setDifficulty`, `ready`, `answer`, `leave`, `leaderboard`           |
-| Server → client | `session`, `roomState`, `countdown`, `questionStart`, `answerAck`, `questionEnd`, `matchEnd`, `leaderboard`, `error` |
+| Direction       | Messages                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Client → server | `auth`, `createRoom`, `joinRoom`, `quickMatch`, `setDifficulty`, `ready`, `startMatch`, `answer`, `leave`, `leaderboard` |
+| Server → client | `session`, `roomState`, `countdown`, `questionStart`, `answerAck`, `questionEnd`, `matchEnd`, `leaderboard`, `error`     |
 
 `questionStart` deliberately omits the correct index; `questionEnd` carries it along with the
 explanation and per-player results. The strict schema rejects any `questionStart` that leaks it.
@@ -145,8 +145,8 @@ Connection flow:
    only `sub`, `name`, `guest`, `iat`, `exp`, and `jti` — never an email, password hash, or rating.
 4. `createRoom` / `joinRoom` / `quickMatch` (optionally with `difficulty`); the server broadcasts
    `roomState`. The host may change `difficulty` with `setDifficulty` while the room is in the lobby.
-5. `ready` toggles readiness; the match auto-starts as soon as at least two connected players are
-   ready (the room seats up to eight).
+5. `ready` toggles readiness; the host sends `startMatch` to begin once at least two players are
+   connected (the room seats up to eight). Nothing starts automatically.
 
 Operational guarantees:
 

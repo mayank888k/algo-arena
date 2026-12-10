@@ -91,6 +91,8 @@ export interface GameContextValue {
   quickMatch(difficulty?: MatchDifficulty): void;
   setDifficulty(difficulty: MatchDifficulty): void;
   setReady(ready: boolean): void;
+  /** Host-only: begins the lobby match once two players are connected. */
+  startMatch(): void;
   leaveRoom(): void;
   leaveAndQuickMatch(): void;
   requestLeaderboard(): void;
@@ -295,7 +297,6 @@ export function GameProvider({ children }: { children: ReactNode }) {
         case "questionEnd": {
           setQuestionEnd(message);
           setCountdown(null);
-          setAnsweredChoice(null);
           const topic = TOPIC_META[message.topic]?.short ?? message.topic;
           const correct = message.results.filter((result) => result.correct).length;
           pushFeed(
@@ -565,6 +566,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
     [pushToast, sendMessage],
   );
 
+  const startMatch = useCallback(() => {
+    if (!sendMessage({ type: "startMatch" })) {
+      pushToast({ tone: "error", title: "Not connected", message: "Reconnecting to the arena…" });
+    }
+  }, [pushToast, sendMessage]);
+
   const leaveRoom = useCallback(() => {
     setBusy("leave");
     sendMessage({ type: "leave" });
@@ -633,6 +640,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       quickMatch,
       setDifficulty,
       setReady,
+      startMatch,
       leaveRoom,
       leaveAndQuickMatch,
       requestLeaderboard,
@@ -665,6 +673,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       quickMatch,
       setDifficulty,
       setReady,
+      startMatch,
       leaveRoom,
       leaveAndQuickMatch,
       requestLeaderboard,

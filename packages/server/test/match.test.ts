@@ -82,12 +82,21 @@ async function readyUp(guests: GuestClient[]): Promise<void> {
   }
 }
 
+/** The host starts the match; the room snapshot is drained, countdown stays queued. */
+async function startMatch(guests: GuestClient[]): Promise<void> {
+  const host = guests[0];
+  if (!host) throw new Error("missing host");
+  host.client.send({ v: PROTOCOL_VERSION, type: "startMatch" });
+  await Promise.all(guests.map((member) => member.client.next("roomState")));
+}
+
 async function startReadyMatch(
   overrides: Parameters<typeof startTestServer>[0] = {},
 ): Promise<{ testServer: TestServer; code: string; guests: GuestClient[] }> {
   const testServer = await setup(overrides);
   const { code, guests } = await joinCrew(testServer.url, 4);
   await readyUp(guests);
+  await startMatch(guests);
   return { testServer, code, guests };
 }
 
@@ -111,10 +120,11 @@ function basePoints(question: QuizQuestion): number {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("match lifecycle", () => {
-  it("starts as soon as two players are ready and locks late joiners out", async () => {
+  it("starts when the host asks with two players and locks late joiners out", async () => {
     const testServer = await setup();
     const { code, guests } = await joinCrew(testServer.url, 2);
     await readyUp(guests);
+    await startMatch(guests);
 
     for (const guest of guests) {
       const countdown = await guest.client.next("countdown");
@@ -195,6 +205,45 @@ describe("match lifecycle", () => {
     for (const guest of guests.slice(1)) sendAnswer(guest, question, false);
     const end = await host.client.next("questionEnd", 2_000);
     expect(end.results).toHaveLength(4);
+  });
+
+  it("keeps live scores frozen until the question ends", async () => {
+    const { guests } = await startReadyMatch({ matchQuestionTimeLimitMs: 2_000 });
+    const host = guests[0];
+    const other = guests[1];
+    if (!host || !other) throw new Error("missing guests");
+    const question = testDeck()[0];
+    if (!question) throw new Error("missing question");
+
+    await host.client.next("questionStart", 3_000);
+    sendAnswer(host, question, true);
+    await host.client.next("answerAck", 1_000);
+
+    // The answer broadcast must not leak the score before the timer/reveal.
+    const during = await host.client.waitFor(
+      (message) =>
+        message.type === "roomState" &&
+        message.room?.players.find((player) => player.id === host.userId)?.answered === true,
+      "answered snapshot",
+    );
+    if (during.type !== "roomState" || !during.room) throw new Error("missing room state");
+    expect(during.room.players.find((player) => player.id === host.userId)?.score).toBe(0);
+
+    // Once everyone has answered the question ends and totals are applied.
+    sendAnswer(other, question, false);
+    const end = await host.client.next("questionEnd", 2_000);
+    expect(end.results.find((result) => result.playerId === host.userId)?.score).toBeGreaterThan(0);
+
+    const after = await host.client.waitFor(
+      (message) =>
+        message.type === "roomState" &&
+        (message.room?.players.find((player) => player.id === host.userId)?.score ?? 0) > 0,
+      "settled snapshot",
+    );
+    if (after.type !== "roomState" || !after.room) throw new Error("missing room state");
+    expect(after.room.players.find((player) => player.id === host.userId)?.score).toBeGreaterThan(
+      0,
+    );
   });
 
   it("rejects duplicate answers and answers for the wrong question", async () => {
@@ -303,6 +352,7 @@ describe("domain validation and persistence", () => {
     await setup({ persistence: memory });
     const { code, guests } = await joinCrew(server?.url ?? "");
     await readyUp(guests);
+    await startMatch(guests);
     const host = guests[0];
     if (!host) throw new Error("missing host");
     const deck = testDeck();
@@ -382,6 +432,7 @@ describe("domain validation and persistence", () => {
     });
     const { guests } = await joinCrew(testServer.url, 4, "hard");
     await readyUp(guests);
+    await startMatch(guests);
 
     const host = guests[0];
     if (!host) throw new Error("missing host");

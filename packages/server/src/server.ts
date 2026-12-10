@@ -30,7 +30,7 @@ import { sanitizeDisplayName } from "./names.js";
 import { createPersistence, DuplicateEmailError } from "./persistence.js";
 import type { MatchRecord, Persistence, RatingUpdate } from "./persistence.js";
 import { KeyedRateLimiter } from "./rateLimiter.js";
-import { DEFAULT_RATING, isAllReady, snapshotRoom } from "./room.js";
+import { DEFAULT_RATING, canStartMatch, snapshotRoom } from "./room.js";
 import type { Room } from "./room.js";
 import { RoomManager } from "./roomManager.js";
 import type { Identity, RoomClosedReason } from "./roomManager.js";
@@ -182,9 +182,6 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
     hooks: {
       onRoomState(room) {
         broadcastRoomState(room);
-        if (room.phase === "lobby" && isAllReady(room)) {
-          matchManager.startMatch(room);
-        }
       },
       onPlayerRemoved(room, userId) {
         matchManager.handlePlayerRemoved(room, userId);
@@ -553,6 +550,31 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       case "ready": {
         const result = roomManager.setReady(identity, message.ready);
         if (!result.ok) conn.sendError(result.error, result.message, { requestId });
+        return;
+      }
+      case "startMatch": {
+        const room = roomManager.getRoomForUser(session.userId);
+        if (!room) {
+          conn.sendError("not_in_room", "Join a room before starting a match.", { requestId });
+          return;
+        }
+        if (room.hostId !== session.userId) {
+          conn.sendError("not_host", "Only the host can start the match.", { requestId });
+          return;
+        }
+        if (room.phase !== "lobby") {
+          conn.sendError("room_in_progress", "That match has already started.", { requestId });
+          return;
+        }
+        if (!canStartMatch(room)) {
+          conn.sendError(
+            "not_enough_players",
+            "At least two connected players are needed to start.",
+            { requestId },
+          );
+          return;
+        }
+        matchManager.startMatch(room);
         return;
       }
       case "leave": {

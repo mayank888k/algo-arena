@@ -245,7 +245,7 @@ function QuestionCard() {
                 answeredChoice === index && !revealed && "is-picked",
               )}
               onClick={() => answer(question.questionId, index)}
-              disabled={disabled && answeredChoice !== index}
+              disabled={disabled}
               aria-pressed={answeredChoice === index}
             >
               <span className="option__letter">{OPTION_LETTERS[index]}</span>
@@ -476,9 +476,12 @@ export function MatchScreen() {
               </div>
             </div>
 
-            <div className="match-board panel">
+            <div className={cn("match-board", "panel", questionEnd && "match-board--reveal")}>
               {questionEnd ? (
-                <RevealPanel standingList={questionEnd.standings} now={now} />
+                <>
+                  <QuestionCard />
+                  <RevealPanel standingList={questionEnd.standings} now={now} />
+                </>
               ) : (
                 <QuestionCard />
               )}

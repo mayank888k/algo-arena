@@ -15,7 +15,7 @@ import { createRng } from "./quiz/rng.js";
 import { scoreAnswer } from "./quiz/scoring.js";
 import type { QuizQuestion } from "./quiz/types.js";
 import type { Room, RoomPlayer } from "./room.js";
-import { bumpRoom, isAllReady, resetPlayerForMatch } from "./room.js";
+import { bumpRoom, canStartMatch, resetPlayerForMatch } from "./room.js";
 
 export interface MatchCompletionPlayer {
   userId: string;
@@ -75,6 +75,8 @@ interface StoredAnswer {
   choiceIndex: number;
   correct: boolean;
   scoreDelta: number;
+  /** Streak value to apply once the question closes, so live scores stay hidden. */
+  streakAfter: number;
 }
 
 interface ActiveQuestion {
@@ -84,6 +86,8 @@ interface ActiveQuestion {
   endsAt: number;
   timeLimitMs: number;
   answers: Map<string, StoredAnswer>;
+  /** True once pending answers have been added to player totals at reveal. */
+  settled: boolean;
 }
 
 type MatchPhase = "countdown" | "playing" | "reveal" | "matchEnd";
@@ -143,11 +147,11 @@ export class MatchManager {
     return this.matches.has(roomCode);
   }
 
-  /** Start a match exactly once when at least two connected players are ready. */
+  /** Start a match exactly once when the host asks and two players are connected. */
   startMatch(room: Room): void {
     if (this.matches.has(room.code)) return;
     if (room.phase !== "lobby") return;
-    if (!isAllReady(room)) return;
+    if (!canStartMatch(room)) return;
 
     const deck = this.buildDeck(room);
     if (deck.length !== QUESTION_COUNT) {
@@ -227,15 +231,13 @@ export class MatchManager {
       streakBefore: player.streak,
     });
 
-    player.score += scored.scoreDelta;
-    player.streak = scored.streakAfter;
-    player.correctCount += correct ? 1 : 0;
     player.answered = true;
 
     match.active.answers.set(userId, {
       choiceIndex,
       correct,
       scoreDelta: scored.scoreDelta,
+      streakAfter: scored.streakAfter,
     });
 
     this.hooks.send(userId, {
@@ -402,6 +404,7 @@ export class MatchManager {
       endsAt,
       timeLimitMs,
       answers: new Map(),
+      settled: false,
     };
     match.questionSummaries.push({
       index: match.questionIndex,
@@ -437,6 +440,7 @@ export class MatchManager {
     match.questionTimer = null;
 
     const now = this.now();
+    this.settleAnswers(room, match);
     const results = this.buildResults(room, match);
     const ranked = this.rankPlayers(room);
     const lastQuestion = active.index >= QUESTION_COUNT - 1;
@@ -487,6 +491,7 @@ export class MatchManager {
     match.transitionTimer = null;
 
     const now = this.now();
+    this.settleAnswers(room, match);
     const ranked = this.rankPlayers(room);
     match.phase = "matchEnd";
     match.active = null;
@@ -574,6 +579,23 @@ export class MatchManager {
       endsAt: active.endsAt,
       timeLimitMs: active.timeLimitMs,
     };
+  }
+
+  /**
+   * Add locked-in answers to the public totals once, when the question closes.
+   * Scores, streaks, and correct counts stay frozen while the clock runs.
+   */
+  private settleAnswers(room: Room, match: MatchState): void {
+    const active = match.active;
+    if (!active || active.settled) return;
+    active.settled = true;
+    for (const [userId, answer] of active.answers) {
+      const player = room.players.get(userId);
+      if (!player) continue;
+      player.score += answer.scoreDelta;
+      player.streak = answer.streakAfter;
+      if (answer.correct) player.correctCount += 1;
+    }
   }
 
   private buildResults(room: Room, match: MatchState): AnswerResult[] {

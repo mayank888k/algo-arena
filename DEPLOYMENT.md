@@ -201,8 +201,9 @@ npm run smoke -- http://localhost:4173
 ## Manual multiplayer check (post-deploy)
 
 1. Open four or more isolated browser profiles.
-2. Create a room, join from the others, ready up. Test starting with only two ready,
-   then run another match with five or more to confirm the larger lobby.
+2. Create a room, join from the others, ready up. Confirm nothing starts automatically, then
+   have the host press **Start match** with only two players; run another match with five or more
+   to confirm the larger lobby.
 3. Verify the difficulty selector (host only), 20 questions, answer locking,
    reveal with explanation, score/streak updates, reconnect on refresh, results,
    and the leaderboard.

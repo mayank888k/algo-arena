@@ -12,7 +12,7 @@ import {
   CopyIcon,
   CrownIcon,
   DoorIcon,
-  LoaderIcon,
+  PlayIcon,
   PlusIcon,
   SwordsIcon,
   UsersIcon,
@@ -87,7 +87,7 @@ function SeatCard({
 }
 
 export function LobbyScreen() {
-  const { room, session, busy, setReady, leaveRoom, setDifficulty } = useGame();
+  const { room, session, busy, setReady, leaveRoom, setDifficulty, startMatch } = useGame();
   const [copied, setCopied] = useState(false);
 
   const players = useMemo(() => (room ? [...room.players] : []), [room]);
@@ -103,9 +103,8 @@ export function LobbyScreen() {
   const self = room.players.find((player) => player.id === session.user.id) ?? null;
   const isHost = Boolean(self?.isHost);
   const readyCount = room.players.filter((player) => player.ready).length;
-  // Always show at least four seats, then grow as the lobby fills.
-  const seatCount = Math.min(room.maxPlayers, Math.max(4, players.length + 1));
-  const seats = Array.from({ length: seatCount }, (_, seat) => players[seat] ?? null);
+  const connectedCount = room.players.filter((player) => player.connected).length;
+  const seats = Array.from({ length: room.maxPlayers }, (_, seat) => players[seat] ?? null);
   const pipCount = Math.max(players.length, 4);
   const difficulty = MATCH_DIFFICULTY_META[room.difficulty];
 
@@ -130,8 +129,8 @@ export function LobbyScreen() {
             </p>
             <h1>Assemble the arena.</h1>
             <p className="lobby__lede">
-              The match starts automatically once at least two players have readied up. Twenty
-              questions across six subjects — everyone answers every one.
+              The host starts the match once at least two players are connected. Twenty questions
+              across six subjects — everyone answers every one.
             </p>
           </div>
           <div className="room-code">
@@ -162,13 +161,13 @@ export function LobbyScreen() {
                 <strong>{readyCount}</strong> / {room.players.length}
               </span>
               <div>
-                <h3>{room.allReady ? "Launching the match…" : "Players ready"}</h3>
+                <h3>{isHost ? "You host this arena" : "Waiting for the host"}</h3>
                 <p>
-                  {room.allReady
-                    ? "Everyone is locked in."
-                    : room.players.length < MIN_PLAYERS
-                      ? "At least two players are needed to start."
-                      : "Everyone needs to ready up."}
+                  {connectedCount < MIN_PLAYERS
+                    ? "At least two connected players are needed."
+                    : isHost
+                      ? "Start whenever you are ready."
+                      : "The host starts the match when everyone is in."}
                 </p>
               </div>
             </div>
@@ -181,19 +180,28 @@ export function LobbyScreen() {
               ))}
             </div>
             <div className="ready-panel__actions">
+              {isHost ? (
+                <button
+                  className="button button--primary button--lg"
+                  onClick={startMatch}
+                  disabled={connectedCount < MIN_PLAYERS}
+                >
+                  <PlayIcon size={18} /> Start match
+                </button>
+              ) : null}
               <button
                 className={cn(
                   "button button--lg",
-                  self?.ready ? "button--secondary" : "button--primary",
+                  isHost
+                    ? "button--secondary"
+                    : self?.ready
+                      ? "button--secondary"
+                      : "button--primary",
                 )}
                 onClick={() => setReady(!self?.ready)}
-                disabled={!self || room.allReady}
+                disabled={!self}
               >
-                {room.allReady ? (
-                  <>
-                    <LoaderIcon size={18} className="spin" /> Starting…
-                  </>
-                ) : self?.ready ? (
+                {self?.ready ? (
                   <>
                     <CheckIcon size={18} /> You are ready
                   </>
@@ -211,8 +219,10 @@ export function LobbyScreen() {
                 <DoorIcon size={17} /> Leave lobby
               </button>
             </div>
-            {self?.ready && !room.allReady ? (
+            {self?.ready ? (
               <p className="ready-panel__hint">Tap again to un-ready while you wait.</p>
+            ) : isHost ? (
+              <p className="ready-panel__hint">You can start without waiting for every ready.</p>
             ) : null}
           </section>
 

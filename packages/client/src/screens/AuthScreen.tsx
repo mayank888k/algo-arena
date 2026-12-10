@@ -6,7 +6,14 @@ import { cn } from "../lib/format";
 import { useGame } from "../state/GameContext";
 import { ConnectionBadge } from "../components/ConnectionBadge";
 import { Avatar } from "../components/Avatar";
-import { LogoMark, LoaderIcon, SparkIcon, SwordsIcon } from "../components/Icons";
+import {
+  LogoMark,
+  LoaderIcon,
+  SparkIcon,
+  SwordsIcon,
+  EyeIcon,
+  EyeOffIcon,
+} from "../components/Icons";
 
 type Mode = "guest" | "login" | "signup";
 
@@ -22,6 +29,7 @@ export function AuthScreen() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const submitting = busy === "auth";
@@ -194,14 +202,26 @@ export function AuthScreen() {
                 </label>
                 <label className="field">
                   <span>Password</span>
-                  <input
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    type="password"
-                    autoComplete={mode === "signup" ? "new-password" : "current-password"}
-                    placeholder={mode === "signup" ? "At least 8 characters" : "Your password"}
-                    minLength={mode === "signup" ? 8 : undefined}
-                  />
+                  <div className="field__control">
+                    <input
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      type={showPassword ? "text" : "password"}
+                      autoComplete={mode === "signup" ? "new-password" : "current-password"}
+                      placeholder={mode === "signup" ? "At least 8 characters" : "Your password"}
+                      minLength={mode === "signup" ? 8 : undefined}
+                    />
+                    <button
+                      type="button"
+                      className="field__toggle"
+                      onClick={() => setShowPassword((visible) => !visible)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      aria-pressed={showPassword}
+                      title={showPassword ? "Hide password" : "Show password"}
+                    >
+                      {showPassword ? <EyeOffIcon size={17} /> : <EyeIcon size={17} />}
+                    </button>
+                  </div>
                 </label>
               </>
             ) : null}

@@ -51,6 +51,14 @@ describe("protocol v2 — client messages", () => {
     expect(result.data.difficulty).toBe("medium");
   });
 
+  it("parses a host start intent", () => {
+    const result = parseClientMessage({ v: 2, type: "startMatch" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.type).toBe("startMatch");
+    expect(parseClientMessage({ v: 2, type: "startMatch", extra: true }).ok).toBe(false);
+  });
+
   it("parses an answer intent and requires a valid option index", () => {
     const result = parseClientMessage({
       v: 2,

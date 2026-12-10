@@ -38,6 +38,7 @@ export const ERROR_CODES = [
   "already_in_room",
   "not_in_room",
   "not_host",
+  "not_enough_players",
   "question_not_active",
   "already_answered",
   "invalid_answer",
@@ -209,6 +210,11 @@ export const readyMessageSchema = z
   .object({ ...clientBase, type: z.literal("ready"), ready: z.boolean() })
   .strict();
 
+/** Host-only: starts the lobby's match without waiting for every seat to fill. */
+export const startMatchMessageSchema = z
+  .object({ ...clientBase, type: z.literal("startMatch") })
+  .strict();
+
 export const answerMessageSchema = z
   .object({
     ...clientBase,
@@ -233,6 +239,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   quickMatchMessageSchema,
   setDifficultyMessageSchema,
   readyMessageSchema,
+  startMatchMessageSchema,
   answerMessageSchema,
   leaveMessageSchema,
   leaderboardRequestMessageSchema,
