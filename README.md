@@ -6,7 +6,8 @@ speed and streak bonuses, and Elo after every game. The server is authoritative:
 intents only and never learn the correct answer until the reveal.
 
 > **Status:** Phases 0–7 complete, plus a quiz pivot that replaced the original puzzle rounds with a
-> server-authored 216-question bank. Deployment is Phase 8. See [Roadmap](#roadmap).
+> server-authored 216-question bank. Phase 8 deployment configuration, docs, and the post-deploy smoke
+> test are ready; a live deploy needs the host accounts. See [Roadmap](#roadmap).
 
 ---
 
@@ -30,8 +31,11 @@ algo-arena/
 │   ├── shared/    # Types, zod WS protocol, topics, timing/scoring constants
 │   ├── server/    # Rooms, matchmaking, quiz bank/deck/scoring, auth, db
 │   └── client/    # React app, lobby, question/reveal UI, leaderboards
-├── scripts/       # Dependency-free dev runner and load test
-├── netlify.toml   # Added in Phase 8
+├── deploy/        # Optional Netlify Server entry for a single-site deploy
+├── scripts/       # Dev runner, dependency-free load test, post-deploy smoke
+├── netlify.toml   # Static client build/headers
+├── render.yaml    # Free WebSocket service blueprint
+├── DEPLOYMENT.md  # Both free deployment paths, Atlas setup, smoke checks
 └── .env.example
 ```
 
@@ -53,17 +57,18 @@ npm run dev               # shared watcher + WS server + Vite client
 
 ## Scripts
 
-| Command                | What it does                               |
-| ---------------------- | ------------------------------------------ |
-| `npm run dev`          | Shared watcher + server + client           |
-| `npm run build`        | Build shared, then server, then client     |
-| `npm test`             | Run all unit tests with Vitest             |
-| `npm run test:watch`   | Vitest in watch mode                       |
-| `npm run typecheck`    | Strict TypeScript checks for every package |
-| `npm run lint`         | ESLint (flat config)                       |
-| `npm run loadtest`     | Dependency-free WebSocket load test        |
-| `npm run format`       | Prettier write                             |
-| `npm run format:check` | Verify formatting without writing          |
+| Command                | What it does                                 |
+| ---------------------- | -------------------------------------------- |
+| `npm run dev`          | Shared watcher + server + client             |
+| `npm run build`        | Build shared, then server, then client       |
+| `npm test`             | Run all unit tests with Vitest               |
+| `npm run test:watch`   | Vitest in watch mode                         |
+| `npm run typecheck`    | Strict TypeScript checks for every package   |
+| `npm run lint`         | ESLint (flat config)                         |
+| `npm run loadtest`     | Dependency-free WebSocket load test          |
+| `npm run smoke`        | Post-deploy `/health` + WebSocket auth check |
+| `npm run format`       | Prettier write                               |
+| `npm run format:check` | Verify formatting without writing            |
 
 `npm test` starts real `ws` servers on ephemeral ports and drives them with simulated clients that
 validate every server frame against the shared schema. Suites cover protocol parsing, the question
@@ -267,21 +272,41 @@ Connection-level defenses live in [`server.ts`](packages/server/src/server.ts),
 - **Load test:** `npm run loadtest -- <url> <clients> <duration>`. Each virtual client presents a
   distinct `X-Forwarded-For`, so start the server with `TRUST_PROXY=true` locally.
 
+## Deployment (Phase 8)
+
+Two free paths are documented step by step in [`DEPLOYMENT.md`](DEPLOYMENT.md):
+
+- **Netlify Server, same origin.** Copy `deploy/netlify-server/index.mjs` to `netlify/server/index.mjs`
+  and redeploy; the client talks to the same origin, so `VITE_WS_URL` stays unset. Netlify Server is
+  free during Early Access for accounts created before Dec 16, 2026 (through Jan 7, 2027); afterwards
+  the Free plan draws on monthly credits and pauses projects when they run out.
+- **Render free web service + Netlify static (recommended long-term).** [`render.yaml`](render.yaml)
+  defines the always-free server; set `VITE_WS_URL=wss://<service>.onrender.com/ws` in Netlify. Render
+  gives 750 instance hours/month on one instance and spins down after 15 idle minutes (~1 minute cold
+  start), which the client's reconnect logic handles.
+
+Both paths use an Atlas M0 cluster for accounts, ratings, and match history; no card is required.
+[`netlify.toml`](netlify.toml) builds the client, adds security headers, caches hashed assets, and
+intentionally omits an SPA rewrite so `/ws` and `/health` remain reachable on the same-site option.
+`npm run smoke -- https://<host>` verifies `/health` and a real guest WebSocket login without printing
+the token. The same script was run against a local production build (built server + `vite preview`)
+with protocol 2 and a successful guest session.
+
 ## Roadmap
 
-| Phase | Scope                                                              | Status            |
-| ----- | ------------------------------------------------------------------ | ----------------- |
-| 0     | Monorepo scaffold, TS, lint/format, tests, scripts                 | ✅                |
-| 1     | WS server, rooms, lobby, reconnect, zod protocol                   | ✅                |
-| 2     | Puzzle round engines                                               | ✅ (now replaced) |
-| 3     | Puzzle scoring/lives/sabotage state machine                        | ✅ (now replaced) |
-| 4     | Atlas, auth, Elo, end-of-match writes                              | ✅                |
-| 5     | Cached leaderboards and rank                                       | ✅                |
-| 6     | React client, live match UI, post-match results                    | ✅                |
-| 7     | Hardening: rate limits, load test, leak checks                     | ✅                |
-| P     | Quiz pivot: six topics, 216 questions, protocol v2, 20-question UI | ✅                |
-| 8     | Deployment (Netlify Server + Atlas) and smoke test                 | ⬜                |
-| 9     | Final report                                                       | ⬜                |
+| Phase | Scope                                                              | Status                                                 |
+| ----- | ------------------------------------------------------------------ | ------------------------------------------------------ |
+| 0     | Monorepo scaffold, TS, lint/format, tests, scripts                 | ✅                                                     |
+| 1     | WS server, rooms, lobby, reconnect, zod protocol                   | ✅                                                     |
+| 2     | Puzzle round engines                                               | ✅ (now replaced)                                      |
+| 3     | Puzzle scoring/lives/sabotage state machine                        | ✅ (now replaced)                                      |
+| 4     | Atlas, auth, Elo, end-of-match writes                              | ✅                                                     |
+| 5     | Cached leaderboards and rank                                       | ✅                                                     |
+| 6     | React client, live match UI, post-match results                    | ✅                                                     |
+| 7     | Hardening: rate limits, load test, leak checks                     | ✅                                                     |
+| P     | Quiz pivot: six topics, 216 questions, protocol v2, 20-question UI | ✅                                                     |
+| 8     | Deployment (Netlify Server + Atlas) and smoke test                 | 🟡 config/docs done; live deploy pending host accounts |
+| 9     | Final report                                                       | ⬜                                                     |
 
 ## Free-tier budget
 

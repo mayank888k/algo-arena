@@ -1,0 +1,38 @@
+# Netlify configuration for the static client.
+#
+# Default path: the React client is built here and the authoritative WebSocket
+# server runs on Render. Set VITE_WS_URL in the Netlify UI (Build scope):
+#   VITE_WS_URL = wss://<service>.onrender.com/ws
+#
+# Same-site path (optional): copy deploy/netlify-server/index.mjs to
+# netlify/server/index.mjs and redeploy. Netlify then runs the server on the same
+# origin, so VITE_WS_URL can stay unset.
+
+[build]
+  command = "npm ci && npm run build"
+  publish = "packages/client/dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# The app has a single route ("/"), so there is intentionally no
+# "/* /index.html 200" rewrite. That rewrite would also swallow /ws and /health
+# before they reach the server on the same-site deployment.
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "no-referrer"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"

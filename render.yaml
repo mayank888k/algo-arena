@@ -1,0 +1,44 @@
+# Render blueprint: free WebSocket server for the split deployment.
+#
+# 1. Push this repository to GitHub/GitLab.
+# 2. Render Dashboard -> New -> Blueprint -> select the repository.
+# 3. Fill the two `sync: false` values when prompted:
+#      MONGODB_URI   = mongodb+srv://... (Atlas M0, see DEPLOYMENT.md)
+#      CLIENT_ORIGIN = https://<your-site>.netlify.app
+# 4. Copy the service URL (https://<name>.onrender.com) into Netlify as
+#      VITE_WS_URL = wss://<name>.onrender.com/ws
+#
+# Free plan limits: 750 instance hours/month, single instance, spins down after
+# 15 minutes without traffic (~1 minute cold start). The client reconnects.
+
+services:
+  - type: web
+    name: algo-arena-ws
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci --include=dev && npm run build -w @algo-arena/shared && npm run build -w @algo-arena/server
+    startCommand: npm run start -w @algo-arena/server
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: LOG_LEVEL
+        value: info
+      - key: TRUST_PROXY
+        value: "true"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: MONGODB_DB
+        value: algo_arena
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false

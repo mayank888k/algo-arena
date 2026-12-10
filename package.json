@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Real-time 4-player multiplayer game that teaches data structures & algorithms",
+  "description": "Real-time 4-player tech quiz across DSA, databases, SQL, networks, operating systems, and agentic AI",
   "engines": {
     "node": ">=20.19"
   },
@@ -18,6 +18,7 @@
     "typecheck": "tsc -b packages/shared packages/server && npm run typecheck -w @algo-arena/client",
     "lint": "eslint .",
     "loadtest": "node scripts/load.mjs",
+    "smoke": "node scripts/smoke.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
