@@ -114,7 +114,7 @@ describe("lifecycle and leak checks", () => {
     expect(game.matchManager.stats().matches).toBe(1);
     expect(game.roomManager.stats()).toMatchObject({ rooms: 1, players: 4 });
 
-    // A four-player match cannot continue with an empty seat: the remaining
+    // A started match cannot continue with an empty seat: the remaining
     // players see matchEnd, and the authoritative match entry is finalized.
     const [leaver, ...rest] = guests;
     if (!leaver) throw new Error("missing leaver");

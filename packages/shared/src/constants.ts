@@ -3,8 +3,10 @@ export const PROTOCOL_VERSION = 2;
 
 export const GAME_NAME = "Algo Arena";
 
-/** A match is exactly four players and twenty questions. */
-export const MAX_PLAYERS = 4;
+/** Every match is twenty questions. A room starts once two players are ready. */
+export const MIN_PLAYERS = 2;
+/** Lobby seat ceiling; the match starts with however many are ready (2+). */
+export const MAX_PLAYERS = 8;
 export const QUESTION_COUNT = 20;
 
 /** Room codes are 6 uppercase alphanumeric characters (no ambiguous glyphs). */

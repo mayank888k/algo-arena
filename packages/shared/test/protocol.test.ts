@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   MAX_NAME_LENGTH,
+  MAX_PLAYERS,
   PROTOCOL_VERSION,
   parseClientMessage,
   parseJsonMessage,
@@ -120,7 +121,7 @@ describe("protocol v2 — server messages", () => {
     code: "ABC234",
     phase: "lobby" as const,
     revision: 1,
-    maxPlayers: 4 as const,
+    maxPlayers: MAX_PLAYERS,
     players: [player],
     allReady: false,
     difficulty: "mixed" as const,

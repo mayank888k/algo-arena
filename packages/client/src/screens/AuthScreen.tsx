@@ -88,7 +88,7 @@ export function AuthScreen() {
           <span>Outscore.</span>
         </h1>
         <p className="auth__lede">
-          A live 4-player tech quiz across DSA, databases, SQL, networks, operating systems, and
+          A live multiplayer tech quiz across DSA, databases, SQL, networks, operating systems, and
           agentic AI. Twenty questions, one deck, zero eliminations — speed and streaks decide it.
         </p>
 
@@ -242,7 +242,7 @@ export function AuthScreen() {
           </p>
         </div>
 
-        <p className="auth__footer">No downloads. No installs. Four tabs and a room code.</p>
+        <p className="auth__footer">No downloads. No installs. A few tabs and a room code.</p>
       </section>
     </main>
   );

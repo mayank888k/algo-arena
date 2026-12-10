@@ -1,4 +1,9 @@
-import { DEFAULT_MATCH_DIFFICULTY, MAX_PLAYERS, QUESTION_COUNT } from "@algo-arena/shared";
+import {
+  DEFAULT_MATCH_DIFFICULTY,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  QUESTION_COUNT,
+} from "@algo-arena/shared";
 import type {
   MatchDifficulty,
   PublicPlayer,
@@ -14,7 +19,7 @@ export interface RoomPlayer {
   userId: string;
   name: string;
   isGuest: boolean;
-  /** Stable 0..3 seat used for player ordering in every snapshot. */
+  /** Stable 0..MAX_PLAYERS-1 seat used for player ordering in every snapshot. */
   seat: number;
   ready: boolean;
   connected: boolean;
@@ -52,11 +57,11 @@ export function bumpRoom(room: Room, now: number): void {
   room.updatedAt = now;
 }
 
-/** A match may only start when all four seats are filled, connected, and ready. */
+/** A match may start with any two or more connected players who are all ready. */
 export function isAllReady(room: Room): boolean {
   const players = [...room.players.values()];
   return (
-    players.length === MAX_PLAYERS && players.every((player) => player.ready && player.connected)
+    players.length >= MIN_PLAYERS && players.every((player) => player.ready && player.connected)
   );
 }
 

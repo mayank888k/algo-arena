@@ -198,10 +198,11 @@ npm run build
 npm run smoke -- http://localhost:4173
 ```
 
-## Manual four-player check (post-deploy)
+## Manual multiplayer check (post-deploy)
 
-1. Open four isolated browser profiles.
-2. Create a room, join from the other three, ready up.
+1. Open four or more isolated browser profiles.
+2. Create a room, join from the others, ready up. Test starting with only two ready,
+   then run another match with five or more to confirm the larger lobby.
 3. Verify the difficulty selector (host only), 20 questions, answer locking,
    reveal with explanation, score/streak updates, reconnect on refresh, results,
    and the leaderboard.

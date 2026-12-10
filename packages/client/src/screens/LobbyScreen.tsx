@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 
 import type { PublicPlayer } from "@algo-arena/shared";
+import { MIN_PLAYERS } from "@algo-arena/shared";
 
 import { useGame } from "../state/GameContext";
 import { TopBar } from "../components/TopBar";
@@ -102,7 +103,10 @@ export function LobbyScreen() {
   const self = room.players.find((player) => player.id === session.user.id) ?? null;
   const isHost = Boolean(self?.isHost);
   const readyCount = room.players.filter((player) => player.ready).length;
-  const seats = Array.from({ length: room.maxPlayers }, (_, seat) => players[seat] ?? null);
+  // Always show at least four seats, then grow as the lobby fills.
+  const seatCount = Math.min(room.maxPlayers, Math.max(4, players.length + 1));
+  const seats = Array.from({ length: seatCount }, (_, seat) => players[seat] ?? null);
+  const pipCount = Math.max(players.length, 4);
   const difficulty = MATCH_DIFFICULTY_META[room.difficulty];
 
   async function copyLink() {
@@ -126,7 +130,7 @@ export function LobbyScreen() {
             </p>
             <h1>Assemble the arena.</h1>
             <p className="lobby__lede">
-              The match starts automatically when all four seats are filled and ready. Twenty
+              The match starts automatically once at least two players have readied up. Twenty
               questions across six subjects — everyone answers every one.
             </p>
           </div>
@@ -155,23 +159,24 @@ export function LobbyScreen() {
           <section className="panel ready-panel">
             <div className="ready-panel__count">
               <span>
-                <strong>{readyCount}</strong> / {room.maxPlayers}
+                <strong>{readyCount}</strong> / {room.players.length}
               </span>
               <div>
                 <h3>{room.allReady ? "Launching the match…" : "Players ready"}</h3>
                 <p>
                   {room.allReady
-                    ? "All four seats are locked in."
-                    : room.players.length < room.maxPlayers
-                      ? `${room.maxPlayers - room.players.length} more player${
-                          room.maxPlayers - room.players.length === 1 ? "" : "s"
-                        } needed.`
+                    ? "Everyone is locked in."
+                    : room.players.length < MIN_PLAYERS
+                      ? "At least two players are needed to start."
                       : "Everyone needs to ready up."}
                 </p>
               </div>
             </div>
-            <div className="ready-panel__track">
-              {Array.from({ length: room.maxPlayers }, (_, index) => (
+            <div
+              className="ready-panel__track"
+              style={{ gridTemplateColumns: `repeat(${pipCount}, minmax(0, 1fr))` }}
+            >
+              {Array.from({ length: pipCount }, (_, index) => (
                 <span key={index} className={index < readyCount ? "is-on" : ""} />
               ))}
             </div>

@@ -4,6 +4,7 @@ import {
   DEFAULT_MATCH_DIFFICULTY,
   GAME_NAME,
   MAX_PLAYERS,
+  MIN_PLAYERS,
   PROTOCOL_VERSION,
   QUESTION_COUNT,
   QUESTION_REVEAL_MS,
@@ -22,7 +23,8 @@ describe("shared constants", () => {
   });
 
   it("encodes the quiz match shape", () => {
-    expect(MAX_PLAYERS).toBe(4);
+    expect(MIN_PLAYERS).toBe(2);
+    expect(MAX_PLAYERS).toBe(8);
     expect(QUESTION_COUNT).toBe(20);
     expect(RECONNECT_GRACE_MS).toBe(30_000);
     expect(QUIZ_TOPICS).toHaveLength(6);

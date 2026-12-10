@@ -1,9 +1,4 @@
-import {
-  MAX_PLAYERS,
-  PROTOCOL_VERSION,
-  QUESTION_COUNT,
-  QUESTION_TIME_LIMITS_MS,
-} from "@algo-arena/shared";
+import { PROTOCOL_VERSION, QUESTION_COUNT, QUESTION_TIME_LIMITS_MS } from "@algo-arena/shared";
 import type {
   AnswerResult,
   ErrorCode,
@@ -112,6 +107,8 @@ interface MatchState {
   ratingDeltas: { playerId: string; delta: number }[];
   /** Last reveal payload, replayed to a client that reconnects during reveal. */
   lastQuestionEnd: QuestionEndMessage | null;
+  /** Number of players seated when the match started; losing a seat ends the match. */
+  rosterSize: number;
 }
 
 function errorMessage(code: ErrorCode, message: string): ServerMessage {
@@ -146,7 +143,7 @@ export class MatchManager {
     return this.matches.has(roomCode);
   }
 
-  /** Start a match exactly once when a lobby has four ready, connected players. */
+  /** Start a match exactly once when at least two connected players are ready. */
   startMatch(room: Room): void {
     if (this.matches.has(room.code)) return;
     if (room.phase !== "lobby") return;
@@ -173,6 +170,8 @@ export class MatchManager {
       questionSummaries: [],
       ratingDeltas: [],
       lastQuestionEnd: null,
+      // Snapshot the roster: a match cannot continue if a starting seat empties.
+      rosterSize: room.players.size,
     };
 
     for (const player of room.players.values()) resetPlayerForMatch(player);
@@ -260,8 +259,8 @@ export class MatchManager {
     match.active?.answers.delete(userId);
     if (match.phase === "matchEnd" || room.players.size === 0) return;
 
-    // A four-player match cannot meaningfully continue with an empty seat.
-    if (room.players.size < MAX_PLAYERS) {
+    // A started match cannot meaningfully continue with an empty seat.
+    if (room.players.size < match.rosterSize) {
       this.finishMatch(match);
       return;
     }
@@ -338,7 +337,7 @@ export class MatchManager {
   private beginCountdown(match: MatchState): void {
     const room = match.room;
     if (this.matches.get(room.code) !== match) return;
-    if (room.players.size < MAX_PLAYERS) {
+    if (room.players.size < match.rosterSize) {
       this.finishMatch(match);
       return;
     }
@@ -504,7 +503,7 @@ export class MatchManager {
     const entries = ranked.map((player) => ({
       userId: player.userId,
       rating: player.rating,
-      placement: player.placement ?? MAX_PLAYERS,
+      placement: player.placement ?? ranked.length,
     }));
     const deltas = computeEloDeltas(entries);
 
@@ -519,7 +518,7 @@ export class MatchManager {
         isGuest: player.isGuest,
         score: player.score,
         correctCount: player.correctCount,
-        placement: player.placement ?? MAX_PLAYERS,
+        placement: player.placement ?? ranked.length,
         ratingBefore,
         ratingAfter,
         delta,
@@ -620,7 +619,7 @@ export class MatchManager {
       name: player.name,
       score: player.score,
       correctCount: player.correctCount,
-      placement: player.placement ?? MAX_PLAYERS,
+      placement: player.placement ?? room.players.size,
     }));
   }
 

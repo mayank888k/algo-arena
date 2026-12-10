@@ -1,6 +1,6 @@
 # Algo Arena
 
-A real-time, 4-player tech quiz. Every match is twenty questions drawn from six subjects — DSA,
+A real-time multiplayer tech quiz for 2–8 players. Every match is twenty questions drawn from six subjects — DSA,
 databases, SQL, computer networks, operating systems, and agentic AI — with a live scoreboard,
 speed and streak bonuses, and Elo after every game. The server is authoritative: clients send
 intents only and never learn the correct answer until the reveal.
@@ -145,7 +145,8 @@ Connection flow:
    only `sub`, `name`, `guest`, `iat`, `exp`, and `jti` — never an email, password hash, or rating.
 4. `createRoom` / `joinRoom` / `quickMatch` (optionally with `difficulty`); the server broadcasts
    `roomState`. The host may change `difficulty` with `setDifficulty` while the room is in the lobby.
-5. `ready` toggles readiness; the match auto-starts when all four connected players are ready.
+5. `ready` toggles readiness; the match auto-starts as soon as at least two connected players are
+   ready (the room seats up to eight).
 
 Operational guarantees:
 
@@ -173,9 +174,11 @@ projections.
 - **Scoring:** base points by difficulty, a speed bonus scaled by remaining time, and a streak bonus
   that grows with consecutive correct answers and resets on a miss.
 - **Question length:** 12s / 15s / 18s by difficulty unless `MATCH_QUESTION_TIME_LIMIT_MS` pins a
-  test value. The server ends the question when all four answer or the clock expires.
-- **Ratings:** placement by score, then correct count, then seat. Equal-rating four-player matches
-  produce `[+16, +5, −5, −16]` (K=32, rounded, zero-sum adjusted, floor 100).
+  test value. The server ends the question when everyone still in the match has answered or the
+  clock expires.
+- **Ratings:** placement by score, then correct count, then seat. Equal-rating matches use pairwise
+  Elo (K=32, rounded, zero-sum adjusted, floor 100); four equal players still produce
+  `[+16, +5, −5, −16]`.
 - **Reconnect:** a session resuming inside the 30s grace window is replayed the current phase —
   `countdown`, `questionStart`, `questionEnd`, or `matchEnd` — without leaking answers.
 - **Memory-only during play:** no database writes occur during a match; the single match insert and

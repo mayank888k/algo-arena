@@ -196,7 +196,7 @@ export function ResultsScreen() {
               ? "You out-thought the room across twenty questions. Create an account to put a rating on this run."
               : "You out-thought the room across twenty questions. The board has been updated."
             : me
-              ? `You finished ${ordinal(me.placement)} of 4 with ${me.correctCount}/20 correct. Run it back.`
+              ? `You finished ${ordinal(me.placement)} of ${rows.length} with ${me.correctCount}/20 correct. Run it back.`
               : "Standings are locked and ratings are written."}
         </p>
         <div className="results-head__chips">

@@ -17,12 +17,7 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   prettier,
   {
-    files: [
-      "packages/server/**/*.ts",
-      "scripts/**/*.mjs",
-      "deploy/**/*.mjs",
-      "*.config.{js,ts}",
-    ],
+    files: ["packages/server/**/*.ts", "scripts/**/*.mjs", "deploy/**/*.mjs", "*.config.{js,ts}"],
     languageOptions: {
       globals: { ...globals.node },
     },

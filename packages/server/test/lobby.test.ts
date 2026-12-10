@@ -99,40 +99,34 @@ describe("room lobby", () => {
     expect(guests.every((guest) => guest.client.protocolErrors.length === 0)).toBe(true);
   });
 
-  it("rejects a fifth player, duplicate rooms, and invalid codes", async () => {
+  it("rejects players beyond capacity, duplicate rooms, and invalid codes", async () => {
     const { url } = await setup();
-    const { code, guests } = await createCrew(url, 4);
+    const { code, guests } = await createCrew(url, MAX_PLAYERS);
 
-    const fifth = await connectGuest(url, "P5");
-    track(fifth.client);
-    fifth.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code });
-    expect((await fifth.client.next("error")).code).toBe("room_full");
+    const overflow = await connectGuest(url, "Overflow");
+    track(overflow.client);
+    overflow.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code });
+    expect((await overflow.client.next("error")).code).toBe("room_full");
 
     guests[0]!.client.send({ v: PROTOCOL_VERSION, type: "createRoom" });
     expect((await guests[0]!.client.next("error")).code).toBe("already_in_room");
 
-    fifth.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code: "ABC" });
-    expect((await fifth.client.next("error")).code).toBe("bad_message");
+    overflow.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code: "ABC" });
+    expect((await overflow.client.next("error")).code).toBe("bad_message");
 
-    fifth.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code: "ZZZZZZ" });
-    expect((await fifth.client.next("error")).code).toBe("room_not_found");
+    overflow.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code: "ZZZZZZ" });
+    expect((await overflow.client.next("error")).code).toBe("room_not_found");
   });
 
-  it("tracks readiness and only reports allReady when all four are ready", async () => {
+  it("reports allReady and starts the match once two players are ready", async () => {
     const { url } = await setup();
-    const { guests } = await createCrew(url, 4);
+    const { guests } = await createCrew(url, 2);
 
-    for (let index = 0; index < 3; index += 1) {
-      await actAndSync(guests, index, {
-        v: PROTOCOL_VERSION,
-        type: "ready",
-        ready: true,
-      });
-    }
+    await actAndSync(guests, 0, { v: PROTOCOL_VERSION, type: "ready", ready: true });
     expect(roomOf(guests[0]!).allReady).toBe(false);
 
-    await actAndSync(guests, 3, { v: PROTOCOL_VERSION, type: "ready", ready: true });
-    // The fourth ready auto-starts the match: drain the countdown snapshot.
+    await actAndSync(guests, 1, { v: PROTOCOL_VERSION, type: "ready", ready: true });
+    // The second ready auto-starts the match: drain the countdown snapshot.
     await Promise.all(guests.map((guest) => guest.client.next("roomState")));
     for (const guest of guests) {
       expect(roomOf(guest).phase).toBe("countdown");
@@ -176,21 +170,21 @@ describe("room lobby", () => {
   it("quick-matches into the same room until it is full", async () => {
     const { url } = await setup();
     const guests: GuestClient[] = [];
-    for (let index = 0; index < 5; index += 1) {
+    for (let index = 0; index < MAX_PLAYERS + 1; index += 1) {
       const guest = await connectGuest(url, `Q${index + 1}`);
       track(guest.client);
       guests.push(guest);
     }
 
-    const [first, second, third, fourth, fifth] = guests;
-    if (!first || !second || !third || !fourth || !fifth) throw new Error("missing guests");
+    const first = guests[0];
+    if (!first) throw new Error("missing guests");
 
     first.client.send({ v: PROTOCOL_VERSION, type: "quickMatch" });
     const firstState = await first.client.next("roomState");
     const code = firstState.room?.code;
     if (!code) throw new Error("quickMatch did not create a room");
 
-    for (let index = 1; index < 4; index += 1) {
+    for (let index = 1; index < MAX_PLAYERS; index += 1) {
       const joiner = guests[index];
       if (!joiner) continue;
       joiner.client.send({ v: PROTOCOL_VERSION, type: "quickMatch" });
@@ -198,11 +192,13 @@ describe("room lobby", () => {
       expect(roomOf(joiner).code).toBe(code);
     }
 
-    fifth.client.send({ v: PROTOCOL_VERSION, type: "quickMatch" });
-    const fifthState = await fifth.client.next("roomState");
-    expect(fifthState.room?.code).toBeDefined();
-    expect(fifthState.room?.code).not.toBe(code);
-    expect(fifthState.room?.players).toHaveLength(1);
+    const overflow = guests[MAX_PLAYERS];
+    if (!overflow) throw new Error("missing overflow guest");
+    overflow.client.send({ v: PROTOCOL_VERSION, type: "quickMatch" });
+    const overflowState = await overflow.client.next("roomState");
+    expect(overflowState.room?.code).toBeDefined();
+    expect(overflowState.room?.code).not.toBe(code);
+    expect(overflowState.room?.players).toHaveLength(1);
   });
 
   it("keeps revision monotonic across lobby mutations", async () => {

@@ -496,7 +496,7 @@ export function MatchScreen() {
         open={leaveOpen}
         onClose={() => setLeaveOpen(false)}
         title="Leave this match?"
-        subtitle="A four-player match cannot continue with an empty seat. Leaving ends it for everyone."
+        subtitle="A started match cannot continue with an empty seat. Leaving ends it for everyone."
       >
         <div className="modal-actions">
           <button className="button button--ghost" onClick={() => setLeaveOpen(false)}>

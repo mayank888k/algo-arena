@@ -102,10 +102,10 @@ export function HomeScreen() {
           <div className="hero__glow" aria-hidden="true" />
           <div className="hero__copy">
             <p className="eyebrow">
-              <SparkIcon size={14} /> Season live · ranked 4-player quiz
+              <SparkIcon size={14} /> Season live · ranked multiplayer quiz
             </p>
             <h1>
-              Four minds.
+              Minds assemble.
               <br />
               Twenty questions.
               <br />
@@ -113,7 +113,7 @@ export function HomeScreen() {
             </h1>
             <p className="hero__lede">
               DSA, databases, SQL, networks, operating systems, and agentic AI — mixed into one fast
-              deck. Answer quickly, build streaks, and out-score three rivals live.
+              deck. Answer quickly, build streaks, and out-score your rivals live.
             </p>
 
             <div className="difficulty-picker" aria-label="Deck difficulty">
@@ -242,8 +242,8 @@ export function HomeScreen() {
             </p>
             <div className="profile-card__stats">
               <span>
-                <strong>4P</strong>
-                <small>format</small>
+                <strong>2-8</strong>
+                <small>players</small>
               </span>
               <span>
                 <strong>20</strong>
@@ -330,10 +330,10 @@ export function HomeScreen() {
           <div className="how__steps">
             <div>
               <span>01</span>
-              <h4>Fill the lobby</h4>
+              <h4>Gather rivals</h4>
               <p>
-                Four players ready up. The host picks mixed, easy, medium, or hard before the deck
-                locks.
+                Two or more players ready up. The host picks mixed, easy, medium, or hard before the
+                deck locks.
               </p>
             </div>
             <div>

@@ -111,6 +111,22 @@ function basePoints(question: QuizQuestion): number {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("match lifecycle", () => {
+  it("starts as soon as two players are ready and locks late joiners out", async () => {
+    const testServer = await setup();
+    const { code, guests } = await joinCrew(testServer.url, 2);
+    await readyUp(guests);
+
+    for (const guest of guests) {
+      const countdown = await guest.client.next("countdown");
+      expect(countdown.durationMs).toBeGreaterThan(0);
+    }
+
+    const late = await connectGuest(testServer.url, "Late");
+    track(late.client);
+    late.client.send({ v: PROTOCOL_VERSION, type: "joinRoom", code });
+    expect((await late.client.next("error")).code).toBe("room_in_progress");
+  });
+
   it("plays twenty questions and ends with standings and rating deltas", async () => {
     const { guests } = await startReadyMatch();
     const host = guests[0];
