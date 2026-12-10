@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { CSSProperties } from "react";
 
 import type { PublicPlayer } from "@algo-arena/shared";
 
@@ -16,7 +17,13 @@ import {
   UsersIcon,
   WifiOffIcon,
 } from "../components/Icons";
-import { ROUND_META, ROUND_ORDER } from "../lib/game";
+import {
+  DIFFICULTY_META,
+  MATCH_DIFFICULTY_META,
+  MATCH_DIFFICULTY_ORDER,
+  TOPIC_META,
+  TOPIC_ORDER,
+} from "../lib/quiz";
 import { cn } from "../lib/format";
 
 function SeatCard({
@@ -79,7 +86,7 @@ function SeatCard({
 }
 
 export function LobbyScreen() {
-  const { room, session, busy, setReady, leaveRoom } = useGame();
+  const { room, session, busy, setReady, leaveRoom, setDifficulty } = useGame();
   const [copied, setCopied] = useState(false);
 
   const players = useMemo(() => (room ? [...room.players] : []), [room]);
@@ -93,8 +100,10 @@ export function LobbyScreen() {
   if (!room || !session) return null;
 
   const self = room.players.find((player) => player.id === session.user.id) ?? null;
+  const isHost = Boolean(self?.isHost);
   const readyCount = room.players.filter((player) => player.ready).length;
   const seats = Array.from({ length: room.maxPlayers }, (_, seat) => players[seat] ?? null);
+  const difficulty = MATCH_DIFFICULTY_META[room.difficulty];
 
   async function copyLink() {
     const link = `${window.location.origin}${window.location.pathname}?room=${room?.code ?? ""}`;
@@ -117,8 +126,8 @@ export function LobbyScreen() {
             </p>
             <h1>Assemble the arena.</h1>
             <p className="lobby__lede">
-              The match starts automatically when all four seats are filled and ready. Share the
-              room link — or read the code out loud.
+              The match starts automatically when all four seats are filled and ready. Twenty
+              questions across six subjects — everyone answers every one.
             </p>
           </div>
           <div className="room-code">
@@ -204,27 +213,59 @@ export function LobbyScreen() {
 
           <section className="panel lobby__rounds">
             <header className="panel__head">
-              <span className="panel__title">Tonight&apos;s five rounds</span>
+              <span className="panel__title">Match difficulty</span>
+              <span className="badge badge--soft" style={{ color: difficulty.accent }}>
+                {difficulty.short}
+              </span>
+            </header>
+            <div className="difficulty-grid">
+              {MATCH_DIFFICULTY_ORDER.map((option) => {
+                const meta = MATCH_DIFFICULTY_META[option];
+                const active = room.difficulty === option;
+                return (
+                  <button
+                    key={option}
+                    className={cn("difficulty-option", active && "is-active")}
+                    style={{ "--accent": meta.accent } as CSSProperties}
+                    onClick={() => setDifficulty(option)}
+                    disabled={!isHost || room.phase !== "lobby"}
+                    title={isHost ? meta.description : "Only the host can change this"}
+                  >
+                    <strong>{meta.short}</strong>
+                    <small>{meta.description}</small>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="lobby__round-note">
+              {isHost
+                ? "You are the host — pick the deck difficulty. It locks when the match starts."
+                : `The host chooses the deck. Current level: ${difficulty.label}.`}
+            </p>
+
+            <header className="panel__head lobby__topics-head">
+              <span className="panel__title">Six subjects, mixed every game</span>
             </header>
             <ol className="lobby__round-list">
-              {ROUND_ORDER.map((kind, index) => {
-                const meta = ROUND_META[kind];
+              {TOPIC_ORDER.map((topic, index) => {
+                const meta = TOPIC_META[topic];
                 return (
-                  <li key={kind}>
+                  <li key={topic}>
                     <span className="lobby__round-index">0{index + 1}</span>
                     <span className="lobby__round-glyph" style={{ color: meta.accent }}>
                       {meta.glyph}
                     </span>
                     <span>
                       <strong>{meta.label}</strong>
-                      <small>{meta.skill}</small>
+                      <small>{DIFFICULTY_META.medium.short} depth and beyond</small>
                     </span>
                   </li>
                 );
               })}
             </ol>
             <p className="lobby__round-note">
-              Difficulty adapts to the average rating of the four players.
+              20 questions total. Easy questions give 12s, medium 15s, hard 18s. Correct answers
+              score base points plus a speed and streak bonus.
             </p>
           </section>
         </div>

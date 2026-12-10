@@ -1,5 +1,11 @@
-import { MAX_LIVES, MAX_PLAYERS } from "@algo-arena/shared";
-import type { PublicPlayer, PublicRoomState, PublicRound, RoomPhase } from "@algo-arena/shared";
+import { DEFAULT_MATCH_DIFFICULTY, MAX_PLAYERS, QUESTION_COUNT } from "@algo-arena/shared";
+import type {
+  MatchDifficulty,
+  PublicPlayer,
+  PublicQuestion,
+  PublicRoomState,
+  RoomPhase,
+} from "@algo-arena/shared";
 
 /** Everyone starts at the provisional rating; Phase 4 loads persisted ratings. */
 export const DEFAULT_RATING = 1_200;
@@ -14,7 +20,9 @@ export interface RoomPlayer {
   connected: boolean;
   score: number;
   streak: number;
-  lives: number;
+  correctCount: number;
+  /** True once this player has locked an answer for the active question. */
+  answered: boolean;
   rating: number;
   placement: number | null;
   joinedAt: number;
@@ -28,7 +36,10 @@ export interface Room {
   revision: number;
   hostId: string;
   players: Map<string, RoomPlayer>;
-  round: PublicRound | null;
+  /** Host-selected match difficulty; locked once the match starts. */
+  difficulty: MatchDifficulty;
+  question: PublicQuestion | null;
+  questionIndex: number;
   createdAt: number;
   updatedAt: number;
   /** Pending reconnect-grace removal timers, keyed by userId. */
@@ -49,7 +60,7 @@ export function isAllReady(room: Room): boolean {
   );
 }
 
-/** Public projection: no session tokens, no seeds, no solutions. */
+/** Public projection: no session tokens, no seeds, no answers. */
 export function snapshotRoom(room: Room, _now: number): PublicRoomState {
   const players = [...room.players.values()]
     .sort((a, b) => a.seat - b.seat)
@@ -62,7 +73,8 @@ export function snapshotRoom(room: Room, _now: number): PublicRoomState {
       isHost: player.userId === room.hostId,
       score: player.score,
       streak: player.streak,
-      lives: player.lives,
+      correctCount: player.correctCount,
+      answered: player.answered,
       placement: player.placement,
     }));
 
@@ -73,7 +85,10 @@ export function snapshotRoom(room: Room, _now: number): PublicRoomState {
     maxPlayers: MAX_PLAYERS,
     players,
     allReady: isAllReady(room),
-    round: room.round,
+    difficulty: room.difficulty,
+    question: room.question,
+    questionIndex: room.questionIndex,
+    questionCount: QUESTION_COUNT,
     createdAt: room.createdAt,
   };
 }
@@ -82,6 +97,9 @@ export function snapshotRoom(room: Room, _now: number): PublicRoomState {
 export function resetPlayerForMatch(player: RoomPlayer): void {
   player.score = 0;
   player.streak = 0;
-  player.lives = MAX_LIVES;
+  player.correctCount = 0;
+  player.answered = false;
   player.placement = null;
 }
+
+export { DEFAULT_MATCH_DIFFICULTY };

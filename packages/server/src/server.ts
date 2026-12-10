@@ -25,7 +25,7 @@ import { LeaderboardService } from "./leaderboard.js";
 import { createLogger } from "./log.js";
 import type { Logger } from "./log.js";
 import { MatchManager } from "./matchManager.js";
-import type { MatchCompletion } from "./matchManager.js";
+import type { DeckFactory, MatchCompletion } from "./matchManager.js";
 import { sanitizeDisplayName } from "./names.js";
 import { createPersistence, DuplicateEmailError } from "./persistence.js";
 import type { MatchRecord, Persistence, RatingUpdate } from "./persistence.js";
@@ -58,6 +58,8 @@ export interface GameServer {
 export interface GameServerOverrides extends Partial<ServerConfig> {
   logger?: Logger;
   persistence?: Persistence;
+  /** Test hook: inject a deterministic deck instead of seeded sampling. */
+  matchDeckFactory?: DeckFactory;
 }
 
 function headerValue(value: string | string[] | undefined): string | undefined {
@@ -97,6 +99,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
   const {
     logger: providedLogger,
     persistence: providedPersistence,
+    matchDeckFactory,
     ...configOverrides
   } = overrides;
   const config = resolveServerConfig(configOverrides);
@@ -150,8 +153,9 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
   const matchManager = new MatchManager(
     {
       countdownMs: config.matchCountdownMs,
-      roundEndMs: config.matchRoundEndMs,
-      timeLimitOverrideMs: config.matchRoundTimeLimitMs,
+      revealMs: config.matchRevealMs,
+      questionTimeLimitMs: config.matchQuestionTimeLimitMs,
+      deckFactory: matchDeckFactory,
     },
     {
       send(userId, message) {
@@ -242,12 +246,13 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
       roomCode: result.roomCode,
       startedAt: result.startedAt,
       endedAt: result.endedAt,
-      rounds: result.rounds.map((round) => ({ ...round })),
+      questions: result.questions.map((question) => ({ ...question })),
       players: result.players.map((player) => ({
         userId: player.userId,
         name: player.name,
         isGuest: player.isGuest,
         score: player.score,
+        correctCount: player.correctCount,
         placement: player.placement,
         ratingBefore: player.ratingBefore,
         ratingAfter: player.ratingAfter,
@@ -514,7 +519,7 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
           });
           return;
         }
-        const result = roomManager.createRoom(identity);
+        const result = roomManager.createRoom(identity, message.difficulty);
         if (!result.ok) conn.sendError(result.error, result.message, { requestId });
         return;
       }
@@ -536,7 +541,12 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
           });
           return;
         }
-        const result = roomManager.quickMatch(identity);
+        const result = roomManager.quickMatch(identity, message.difficulty);
+        if (!result.ok) conn.sendError(result.error, result.message, { requestId });
+        return;
+      }
+      case "setDifficulty": {
+        const result = roomManager.setDifficulty(identity, message.difficulty);
         if (!result.ok) conn.sendError(result.error, result.message, { requestId });
         return;
       }
@@ -554,22 +564,13 @@ export function createGameServer(overrides: GameServerOverrides = {}): GameServe
         void sendLeaderboard(conn, session, requestId);
         return;
       }
-      case "submitMove": {
+      case "answer": {
         const room = roomManager.getRoomForUser(session.userId);
         if (!room) {
-          conn.sendError("not_in_room", "Join a room before submitting moves.", { requestId });
+          conn.sendError("not_in_room", "Join a room before answering questions.", { requestId });
           return;
         }
-        matchManager.handleMove(room, session.userId, message.roundId, message.move);
-        return;
-      }
-      case "useSabotage": {
-        const room = roomManager.getRoomForUser(session.userId);
-        if (!room) {
-          conn.sendError("not_in_room", "Join a room before using sabotage.", { requestId });
-          return;
-        }
-        matchManager.handleSabotage(room, session.userId, message.sabotageType, message.targetId);
+        matchManager.handleAnswer(room, session.userId, message.questionId, message.choiceIndex);
         return;
       }
       default: {

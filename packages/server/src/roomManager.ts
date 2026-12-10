@@ -1,7 +1,12 @@
 import { randomInt } from "node:crypto";
 
-import { MAX_LIVES, MAX_PLAYERS, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from "@algo-arena/shared";
-import type { ErrorCode } from "@algo-arena/shared";
+import {
+  DEFAULT_MATCH_DIFFICULTY,
+  MAX_PLAYERS,
+  ROOM_CODE_ALPHABET,
+  ROOM_CODE_LENGTH,
+} from "@algo-arena/shared";
+import type { ErrorCode, MatchDifficulty } from "@algo-arena/shared";
 
 import { DEFAULT_RATING, bumpRoom } from "./room.js";
 import type { Room, RoomPlayer } from "./room.js";
@@ -67,7 +72,10 @@ export class RoomManager {
     this.codeFactory = options.codeFactory ?? defaultCodeFactory;
   }
 
-  createRoom(identity: Identity): RoomResult {
+  createRoom(
+    identity: Identity,
+    difficulty: MatchDifficulty = DEFAULT_MATCH_DIFFICULTY,
+  ): RoomResult {
     if (this.userRoom.has(identity.userId)) {
       return fail("already_in_room", "You are already in a room. Leave it first.");
     }
@@ -80,7 +88,9 @@ export class RoomManager {
       revision: 1,
       hostId: identity.userId,
       players: new Map(),
-      round: null,
+      difficulty,
+      question: null,
+      questionIndex: 0,
       createdAt: now,
       updatedAt: now,
       removeTimers: new Map(),
@@ -119,7 +129,10 @@ export class RoomManager {
     return { ok: true, room };
   }
 
-  quickMatch(identity: Identity): RoomResult {
+  quickMatch(
+    identity: Identity,
+    difficulty: MatchDifficulty = DEFAULT_MATCH_DIFFICULTY,
+  ): RoomResult {
     const existingCode = this.userRoom.get(identity.userId);
     if (existingCode) {
       const existing = this.rooms.get(existingCode);
@@ -130,6 +143,7 @@ export class RoomManager {
       .filter(
         (room) =>
           room.phase === "lobby" &&
+          room.difficulty === difficulty &&
           room.players.size < MAX_PLAYERS &&
           [...room.players.values()].every((player) => player.connected),
       )
@@ -137,7 +151,24 @@ export class RoomManager {
 
     const candidate = candidates[0];
     if (candidate) return this.joinRoom(identity, candidate.code);
-    return this.createRoom(identity);
+    return this.createRoom(identity, difficulty);
+  }
+
+  setDifficulty(identity: Identity, difficulty: MatchDifficulty): RoomResult {
+    const room = this.getRoomForUser(identity.userId);
+    if (!room) return fail("not_in_room", "Join a room before choosing a difficulty.");
+    if (room.phase !== "lobby") {
+      return fail("room_in_progress", "The match has already started.");
+    }
+    if (room.hostId !== identity.userId) {
+      return fail("not_host", "Only the host can change the difficulty.");
+    }
+    if (room.difficulty === difficulty) return { ok: true, room };
+
+    room.difficulty = difficulty;
+    this.bump(room, this.now());
+    this.hooks.onRoomState(room);
+    return { ok: true, room };
   }
 
   setReady(identity: Identity, ready: boolean): RoomResult {
@@ -273,7 +304,8 @@ export class RoomManager {
       connected: true,
       score: 0,
       streak: 0,
-      lives: MAX_LIVES,
+      correctCount: 0,
+      answered: false,
       rating: identity.rating ?? DEFAULT_RATING,
       placement: null,
       joinedAt: now,

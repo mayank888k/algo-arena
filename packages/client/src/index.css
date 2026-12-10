@@ -4,7 +4,6 @@
 @import "./styles/home.css";
 @import "./styles/lobby.css";
 @import "./styles/match.css";
+@import "./styles/quiz.css";
 @import "./styles/overlays.css";
-@import "./styles/rounds.css";
-@import "./styles/rounds-2.css";
 @import "./styles/results.css";

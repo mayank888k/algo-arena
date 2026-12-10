@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 
+import type { MatchDifficulty } from "@algo-arena/shared";
+
 import { useGame } from "../state/GameContext";
 import { TopBar } from "../components/TopBar";
 import { Avatar } from "../components/Avatar";
@@ -8,6 +10,7 @@ import { LeaderboardDialog } from "./LeaderboardDialog";
 import {
   ArrowRightIcon,
   BoltIcon,
+  CheckIcon,
   CrownIcon,
   LoaderIcon,
   PlusIcon,
@@ -16,7 +19,12 @@ import {
   TrophyIcon,
   UsersIcon,
 } from "../components/Icons";
-import { ROUND_META, ROUND_ORDER } from "../lib/game";
+import {
+  MATCH_DIFFICULTY_META,
+  MATCH_DIFFICULTY_ORDER,
+  TOPIC_META,
+  TOPIC_ORDER,
+} from "../lib/quiz";
 import { cn } from "../lib/format";
 
 function ratingTier(rating: number): { name: string; next: number; floor: number } {
@@ -39,6 +47,7 @@ export function HomeScreen() {
     requestLeaderboard,
   } = useGame();
   const [code, setCode] = useState("");
+  const [difficulty, setDifficulty] = useState<MatchDifficulty>("mixed");
   const [boardOpen, setBoardOpen] = useState(false);
 
   useEffect(() => {
@@ -56,6 +65,7 @@ export function HomeScreen() {
   const you = leaderboard?.you ?? null;
   const youOutside = you ? !top.some((entry) => entry.playerId === you.playerId) : false;
   const busyAny = Boolean(busy);
+  const difficultyMeta = MATCH_DIFFICULTY_META[difficulty];
 
   function updateCode(value: string) {
     setCode(
@@ -92,24 +102,44 @@ export function HomeScreen() {
           <div className="hero__glow" aria-hidden="true" />
           <div className="hero__copy">
             <p className="eyebrow">
-              <SparkIcon size={14} /> Season live · ranked 4-player
+              <SparkIcon size={14} /> Season live · ranked 4-player quiz
             </p>
             <h1>
               Four minds.
               <br />
-              Five rounds.
+              Twenty questions.
               <br />
               <span>One arena.</span>
             </h1>
             <p className="hero__lede">
-              Traverse graphs, juggle stacks, balance trees, fill DP tables, and read sorting
-              profiles — live, under pressure, with one sabotage per round.
+              DSA, databases, SQL, networks, operating systems, and agentic AI — mixed into one fast
+              deck. Answer quickly, build streaks, and out-score three rivals live.
             </p>
+
+            <div className="difficulty-picker" aria-label="Deck difficulty">
+              {MATCH_DIFFICULTY_ORDER.map((option) => {
+                const meta = MATCH_DIFFICULTY_META[option];
+                const active = difficulty === option;
+                return (
+                  <button
+                    key={option}
+                    className={cn("difficulty-chip", active && "is-active")}
+                    style={{ "--accent": meta.accent } as CSSProperties}
+                    onClick={() => setDifficulty(option)}
+                    aria-pressed={active}
+                  >
+                    {active ? <CheckIcon size={14} /> : null}
+                    {meta.short}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="difficulty-note">{difficultyMeta.description}</p>
 
             <div className="hero__actions">
               <button
                 className="button button--primary button--lg"
-                onClick={quickMatch}
+                onClick={() => quickMatch(difficulty)}
                 disabled={busyAny}
               >
                 {busy === "quick" ? (
@@ -121,7 +151,7 @@ export function HomeScreen() {
               </button>
               <button
                 className="button button--secondary button--lg"
-                onClick={createRoom}
+                onClick={() => createRoom(difficulty)}
                 disabled={busyAny}
               >
                 {busy === "create" ? (
@@ -165,7 +195,7 @@ export function HomeScreen() {
               <span>
                 <span className="live-dot" /> Live WebSocket match
               </span>
-              <span>3 lives · 5 rounds</span>
+              <span>20 questions · 6 subjects</span>
               <span>Elo after every match</span>
             </div>
           </div>
@@ -177,11 +207,11 @@ export function HomeScreen() {
               <span className="orbit__core">
                 <SwordsIcon size={38} />
               </span>
-              <span className="orbit__chip orbit__chip--a">BFS</span>
-              <span className="orbit__chip orbit__chip--b">AVL</span>
-              <span className="orbit__chip orbit__chip--c">DP</span>
-              <span className="orbit__chip orbit__chip--d">O(n log n)</span>
-              <span className="orbit__chip orbit__chip--e">LIFO</span>
+              <span className="orbit__chip orbit__chip--a">SQL</span>
+              <span className="orbit__chip orbit__chip--b">BFS</span>
+              <span className="orbit__chip orbit__chip--c">TCP</span>
+              <span className="orbit__chip orbit__chip--d">MCP</span>
+              <span className="orbit__chip orbit__chip--e">OS</span>
             </div>
           </div>
         </section>
@@ -216,12 +246,12 @@ export function HomeScreen() {
                 <small>format</small>
               </span>
               <span>
-                <strong>5</strong>
-                <small>rounds</small>
+                <strong>20</strong>
+                <small>questions</small>
               </span>
               <span>
-                <strong>3</strong>
-                <small>lives</small>
+                <strong>6</strong>
+                <small>subjects</small>
               </span>
             </div>
           </section>
@@ -272,11 +302,11 @@ export function HomeScreen() {
         </aside>
 
         <section className="round-grid">
-          {ROUND_ORDER.map((kind, index) => {
-            const meta = ROUND_META[kind];
+          {TOPIC_ORDER.map((topic, index) => {
+            const meta = TOPIC_META[topic];
             return (
               <article
-                key={kind}
+                key={topic}
                 className="round-card panel"
                 style={{ "--accent": meta.accent } as CSSProperties}
               >
@@ -286,7 +316,7 @@ export function HomeScreen() {
                 </div>
                 <h3>{meta.label}</h3>
                 <p>{meta.tagline}</p>
-                <span className="round-card__skill">{meta.skill}</span>
+                <span className="round-card__skill">Every deck samples this subject</span>
               </article>
             );
           })}
@@ -295,35 +325,38 @@ export function HomeScreen() {
         <section className="panel how">
           <header className="panel__head">
             <span className="panel__title">How a match runs</span>
-            <span className="muted">Server-authoritative · ~7 minutes</span>
+            <span className="muted">Server-authoritative · ~8 minutes</span>
           </header>
           <div className="how__steps">
             <div>
               <span>01</span>
               <h4>Fill the lobby</h4>
-              <p>Four players ready up. The match starts automatically — no host start button.</p>
+              <p>
+                Four players ready up. The host picks mixed, easy, medium, or hard before the deck
+                locks.
+              </p>
             </div>
             <div>
               <span>02</span>
-              <h4>Five live rounds</h4>
+              <h4>Twenty questions</h4>
               <p>
-                Every round is a different structure. Correct moves build streaks; wrong moves cost
-                one of three lives.
+                One question at a time, drawn from all six subjects. Every player answers every
+                question — no eliminations.
               </p>
             </div>
             <div>
               <span>03</span>
-              <h4>Sabotage once</h4>
+              <h4>Speed and streaks</h4>
               <p>
-                Fog, memory leaks, hint shields, and complexity taxes. One per round, against one
-                rival.
+                Correct answers earn base points plus a speed bonus. Consecutive correct answers add
+                a streak bonus; a miss resets it.
               </p>
             </div>
             <div>
               <span>04</span>
               <h4>Settle Elo</h4>
               <p>
-                Placement and score decide the podium. Accounts keep their rating; guests play
+                Placement by score, then correct answers. Accounts keep their rating; guests play
                 provisionally.
               </p>
             </div>

@@ -13,7 +13,7 @@ let server: TestServer | null = null;
 async function setup(overrides: Parameters<typeof startTestServer>[0] = {}): Promise<TestServer> {
   server = await startTestServer({
     matchCountdownMs: 0,
-    matchRoundEndMs: 0,
+    matchRevealMs: 0,
     ...overrides,
   });
   return server;
@@ -109,7 +109,7 @@ describe("lifecycle and leak checks", () => {
     const code = await createRoom(guests);
     await joinRoom(guests, code);
     await readyUp(guests);
-    await Promise.all(guests.map((guest) => guest.client.next("roundStart")));
+    await Promise.all(guests.map((guest) => guest.client.next("questionStart")));
 
     expect(game.matchManager.stats().matches).toBe(1);
     expect(game.roomManager.stats()).toMatchObject({ rooms: 1, players: 4 });

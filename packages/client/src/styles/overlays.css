@@ -127,12 +127,6 @@
   border-color: rgba(251, 191, 36, 0.42);
 }
 
-.toast--sabotage {
-  border-color: rgba(139, 124, 255, 0.55);
-  background:
-    linear-gradient(120deg, rgba(139, 124, 255, 0.12), transparent 60%), rgba(16, 22, 42, 0.97);
-}
-
 .toast__icon {
   display: grid;
   place-items: center;
@@ -157,10 +151,6 @@
 .toast--warning .toast__icon {
   background: rgba(251, 191, 36, 0.13);
   color: var(--warning);
-}
-
-.toast--sabotage .toast__icon {
-  color: #c4b5fd;
 }
 
 .toast__dot {

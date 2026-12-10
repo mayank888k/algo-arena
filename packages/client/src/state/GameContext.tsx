@@ -10,18 +10,20 @@ import {
 import type { ReactNode } from "react";
 import { PROTOCOL_VERSION, parseJsonMessage, parseServerMessage } from "@algo-arena/shared";
 import type {
+  AnswerAckMessage,
   ClientMessageInput,
   ErrorCode,
   LeaderboardMessage,
-  MoveResultMessage,
+  MatchDifficulty,
+  MatchEndMessage,
   PublicRoomState,
-  RoundStartMessage,
-  SabotageType,
+  QuestionEndMessage,
+  QuestionStartMessage,
   ServerMessage,
   SessionMessage,
 } from "@algo-arena/shared";
 
-import { SABOTAGE_META } from "../lib/game";
+import { TOPIC_META } from "../lib/quiz";
 import { resolveSocketUrl } from "../lib/socketUrl";
 
 const TOKEN_STORAGE_KEY = "algo-arena:token";
@@ -46,7 +48,7 @@ export type ConnectionStatus = "connecting" | "online" | "reconnecting" | "offli
 
 export interface Toast {
   id: number;
-  tone: "info" | "success" | "error" | "warning" | "sabotage";
+  tone: "info" | "success" | "error" | "warning";
   title: string;
   message?: string;
 }
@@ -58,32 +60,7 @@ export interface FeedItem {
   at: number;
 }
 
-export interface ActiveEffect {
-  type: SabotageType;
-  endsAt: number;
-  byId: string;
-}
-
-export interface PlayerScore {
-  score: number;
-  roundScore: number;
-  streak: number;
-  delta: number;
-}
-
-export interface ScoreFlash {
-  id: number;
-  playerId: string;
-  delta: number;
-}
-
-export interface MoveFeedback {
-  message: MoveResultMessage;
-  at: number;
-}
-
 export interface CountdownState {
-  roundIndex: number;
   startsAt: number;
   durationMs: number;
 }
@@ -96,30 +73,28 @@ export interface GameContextValue {
   authError: string | null;
   room: PublicRoomState | null;
   countdown: CountdownState | null;
-  round: RoundStartMessage | null;
-  scores: Record<string, PlayerScore>;
-  roundEnd: Extract<ServerMessage, { type: "roundEnd" }> | null;
-  matchEnd: Extract<ServerMessage, { type: "matchEnd" }> | null;
+  question: QuestionStartMessage | null;
+  questionEnd: QuestionEndMessage | null;
+  matchEnd: MatchEndMessage | null;
+  /** The option this player locked for the active question, if any. */
+  answeredChoice: number | null;
+  answerAck: AnswerAckMessage | null;
   leaderboard: LeaderboardMessage | null;
   leaderboardLoading: boolean;
-  effects: ActiveEffect[];
-  sabotageUsed: boolean;
   feed: FeedItem[];
   toasts: Toast[];
-  moveFeedback: MoveFeedback | null;
-  scoreFlash: ScoreFlash | null;
   serverOffset: number;
   authenticate(input: AuthInput): void;
   logout(): void;
-  createRoom(): void;
+  createRoom(difficulty?: MatchDifficulty): void;
   joinRoom(code: string): void;
-  quickMatch(): void;
+  quickMatch(difficulty?: MatchDifficulty): void;
+  setDifficulty(difficulty: MatchDifficulty): void;
   setReady(ready: boolean): void;
   leaveRoom(): void;
   leaveAndQuickMatch(): void;
   requestLeaderboard(): void;
-  submitMove(move: unknown, onResult: (result: MoveResultMessage) => void): void;
-  useSabotage(type: SabotageType, targetId: string): void;
+  answer(questionId: string, choiceIndex: number): void;
   dismissToast(id: number): void;
   clearAuthError(): void;
 }
@@ -158,13 +133,12 @@ const ERROR_TITLES: Partial<Record<ErrorCode, string>> = {
   not_host: "Host only",
   not_in_room: "Not in a room",
   already_in_room: "Already in a room",
+  question_not_active: "Question closed",
+  already_answered: "Already answered",
+  invalid_answer: "Invalid answer",
   rate_limited: "Slow down",
   message_too_large: "Message too large",
   unsupported_version: "Update required",
-  invalid_move: "Invalid move",
-  sabotage_unavailable: "Sabotage unavailable",
-  sabotage_blocked: "Sabotage blocked",
-  round_not_active: "Round not active",
   internal: "Server error",
   room_closed: "Room closed",
 };
@@ -177,22 +151,15 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [room, setRoom] = useState<PublicRoomState | null>(null);
   const [countdown, setCountdown] = useState<CountdownState | null>(null);
-  const [round, setRound] = useState<RoundStartMessage | null>(null);
-  const [scores, setScores] = useState<Record<string, PlayerScore>>({});
-  const [roundEnd, setRoundEnd] = useState<Extract<ServerMessage, { type: "roundEnd" }> | null>(
-    null,
-  );
-  const [matchEnd, setMatchEnd] = useState<Extract<ServerMessage, { type: "matchEnd" }> | null>(
-    null,
-  );
+  const [question, setQuestion] = useState<QuestionStartMessage | null>(null);
+  const [questionEnd, setQuestionEnd] = useState<QuestionEndMessage | null>(null);
+  const [matchEnd, setMatchEnd] = useState<MatchEndMessage | null>(null);
+  const [answeredChoice, setAnsweredChoice] = useState<number | null>(null);
+  const [answerAck, setAnswerAck] = useState<AnswerAckMessage | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardMessage | null>(null);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
-  const [effects, setEffects] = useState<ActiveEffect[]>([]);
-  const [sabotageUsed, setSabotageUsed] = useState(false);
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [moveFeedback, setMoveFeedback] = useState<MoveFeedback | null>(null);
-  const [scoreFlash, setScoreFlash] = useState<ScoreFlash | null>(null);
   const [serverOffset, setServerOffset] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -202,17 +169,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const tokenRef = useRef<string | null>(readStoredToken());
   const sessionRef = useRef<PlayerSession | null>(null);
   const roomRef = useRef<PublicRoomState | null>(null);
-  const roundRef = useRef<RoundStartMessage | null>(null);
+  const questionRef = useRef<QuestionStartMessage | null>(null);
   const authPayloadRef = useRef<AuthInput | null>(null);
   const authFlowRef = useRef(false);
-  const pendingMoveRef = useRef<{
-    roundId: string;
-    handler: (result: MoveResultMessage) => void;
-  } | null>(null);
   const pendingAfterLeaveRef = useRef<"quickMatch" | null>(null);
   const toastSeqRef = useRef(0);
   const feedSeqRef = useRef(0);
-  const flashSeqRef = useRef(0);
   const timersRef = useRef<Set<number>>(new Set());
   const mountedRef = useRef(true);
 
@@ -246,42 +208,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const resetTransient = useCallback(() => {
     setCountdown(null);
-    setRound(null);
-    setRoundEnd(null);
+    setQuestion(null);
+    setQuestionEnd(null);
     setMatchEnd(null);
-    setScores({});
-    setEffects([]);
-    setSabotageUsed(false);
-    setMoveFeedback(null);
-    setScoreFlash(null);
-    pendingMoveRef.current = null;
-    roundRef.current = null;
-  }, []);
-
-  const applyRoomScores = useCallback((nextRoom: PublicRoomState) => {
-    setScores((current) => {
-      const next: Record<string, PlayerScore> = {};
-      for (const player of nextRoom.players) {
-        const existing = current[player.id];
-        next[player.id] = {
-          score: player.score,
-          roundScore: existing?.roundScore ?? 0,
-          streak: player.streak,
-          delta: existing?.delta ?? 0,
-        };
-      }
-      return next;
-    });
-    if (nextRoom.phase === "lobby") {
-      setCountdown(null);
-      setRound(null);
-      setRoundEnd(null);
-      setMatchEnd(null);
-      setMoveFeedback(null);
-      setEffects([]);
-      setSabotageUsed(false);
-      roundRef.current = null;
-    }
+    setAnsweredChoice(null);
+    setAnswerAck(null);
+    questionRef.current = null;
   }, []);
 
   const handleServerMessage = useCallback(
@@ -309,7 +241,15 @@ export function GameProvider({ children }: { children: ReactNode }) {
           setServerOffset(message.serverTime - Date.now());
           if (message.room) {
             setBusy(null);
-            applyRoomScores(message.room);
+            if (message.room.phase === "lobby") {
+              setCountdown(null);
+              setQuestion(null);
+              setQuestionEnd(null);
+              setMatchEnd(null);
+              setAnsweredChoice(null);
+              setAnswerAck(null);
+              questionRef.current = null;
+            }
             return;
           }
           // Null room: a leave, a closed room, or a completed teardown.
@@ -327,137 +267,50 @@ export function GameProvider({ children }: { children: ReactNode }) {
         }
         case "countdown": {
           setServerOffset(message.startsAt - message.durationMs - Date.now());
-          setCountdown({
-            roundIndex: message.roundIndex,
-            startsAt: message.startsAt,
-            durationMs: message.durationMs,
-          });
-          setRoundEnd(null);
-          setRound(null);
-          roundRef.current = null;
-          setMoveFeedback(null);
-          setEffects([]);
-          setSabotageUsed(false);
+          setCountdown({ startsAt: message.startsAt, durationMs: message.durationMs });
+          setQuestion(null);
+          setQuestionEnd(null);
+          setAnsweredChoice(null);
+          setAnswerAck(null);
+          questionRef.current = null;
           return;
         }
-        case "roundStart": {
+        case "questionStart": {
           setServerOffset(message.startsAt - Date.now());
-          setRound(message);
-          roundRef.current = message;
+          setQuestion(message);
+          questionRef.current = message;
           setCountdown(null);
-          setRoundEnd(null);
-          setMoveFeedback(null);
-          setEffects([]);
-          setSabotageUsed(false);
-          setScores((current) => {
-            const next: Record<string, PlayerScore> = {};
-            for (const [id, value] of Object.entries(current)) {
-              next[id] = { ...value, roundScore: 0, delta: 0 };
-            }
-            for (const player of roomRef.current?.players ?? []) {
-              if (!next[player.id]) {
-                next[player.id] = {
-                  score: player.score,
-                  roundScore: 0,
-                  streak: player.streak,
-                  delta: 0,
-                };
-              }
-            }
-            return next;
-          });
+          setQuestionEnd(null);
+          setAnsweredChoice(null);
+          setAnswerAck(null);
           return;
         }
-        case "moveResult": {
-          setMoveFeedback({ message, at: Date.now() });
-          const pending = pendingMoveRef.current;
-          if (pending && pending.roundId === message.roundId) {
-            pendingMoveRef.current = null;
-            pending.handler(message);
-          }
-          if (!message.ok) {
-            pushToast({
-              tone: "error",
-              title: message.reason ?? "Invalid move",
-              message: message.explanation,
-            });
+        case "answerAck": {
+          setAnswerAck(message);
+          if (questionRef.current?.questionId === message.questionId) {
+            setAnsweredChoice(message.choiceIndex);
           }
           return;
         }
-        case "scoreUpdate": {
-          setScores((current) => {
-            const next = { ...current };
-            for (const player of message.players) {
-              next[player.id] = {
-                score: player.score,
-                roundScore: player.roundScore,
-                streak: player.streak,
-                delta: player.delta,
-              };
-            }
-            return next;
-          });
-          const actor = message.players.find((player) => player.delta !== 0);
-          if (actor) {
-            const id = (flashSeqRef.current += 1);
-            setScoreFlash({ id, playerId: actor.id, delta: actor.delta });
-            const timer = window.setTimeout(() => {
-              setScoreFlash((current) => (current?.id === id ? null : current));
-              timersRef.current.delete(timer);
-            }, 1_800);
-            timersRef.current.add(timer);
-          }
-          return;
-        }
-        case "sabotageApplied": {
-          const meta = SABOTAGE_META[message.sabotageType];
-          const selfId = sessionRef.current?.user.id;
-          const byName =
-            roomRef.current?.players.find((player) => player.id === message.byId)?.name ??
-            "A player";
-          const targetName =
-            roomRef.current?.players.find((player) => player.id === message.targetId)?.name ??
-            "a player";
-          pushFeed(`${byName} hit ${targetName} with ${meta.label}`, "accent");
-          if (message.targetId === selfId) {
-            setEffects((current) => [
-              ...current.filter((effect) => effect.type !== message.sabotageType),
-              {
-                type: message.sabotageType,
-                endsAt: message.endsAt,
-                byId: message.byId,
-              },
-            ]);
-            pushToast({
-              tone: "sabotage",
-              title: `Incoming: ${meta.label}`,
-              message: meta.description,
-            });
-          } else if (message.byId === selfId) {
-            pushToast({
-              tone: "success",
-              title: "Sabotage deployed",
-              message: `${meta.label} → ${targetName}`,
-            });
-          }
-          if (message.byId === selfId) setSabotageUsed(true);
-          return;
-        }
-        case "roundEnd": {
-          setRoundEnd(message);
+        case "questionEnd": {
+          setQuestionEnd(message);
           setCountdown(null);
-          setMoveFeedback(null);
-          setEffects([]);
-          setSabotageUsed(false);
-          pushFeed(`Round ${message.roundIndex + 1} complete`, "info");
+          setAnsweredChoice(null);
+          const topic = TOPIC_META[message.topic]?.short ?? message.topic;
+          const correct = message.results.filter((result) => result.correct).length;
+          pushFeed(
+            `Q${message.questionIndex + 1} · ${topic} · ${correct}/${message.results.length} correct`,
+            correct > 0 ? "accent" : "info",
+          );
           return;
         }
         case "matchEnd": {
           setMatchEnd(message);
-          setRoundEnd(null);
+          setQuestion(null);
+          setQuestionEnd(null);
           setCountdown(null);
-          setEffects([]);
-          setMoveFeedback(null);
+          setAnsweredChoice(null);
+          questionRef.current = null;
           const selfId = sessionRef.current?.user.id;
           const delta = message.ratingDeltas.find((entry) => entry.playerId === selfId)?.delta ?? 0;
           const current = sessionRef.current;
@@ -470,11 +323,13 @@ export function GameProvider({ children }: { children: ReactNode }) {
             setSession(next);
           }
           pushFeed("Match complete — ratings settled", "success");
-          window.setTimeout(() => {
+          const timer = window.setTimeout(() => {
             if (wsRef.current?.readyState === WebSocket.OPEN) {
               wsRef.current.send(JSON.stringify({ v: PROTOCOL_VERSION, type: "leaderboard" }));
             }
+            timersRef.current.delete(timer);
           }, 1_200);
+          timersRef.current.add(timer);
           return;
         }
         case "leaderboard": {
@@ -511,7 +366,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [applyRoomScores, pushFeed, pushToast, resetTransient, sendMessage],
+    [pushFeed, pushToast, resetTransient, sendMessage],
   );
 
   const scheduleReconnect = useCallback(() => {
@@ -622,9 +477,6 @@ export function GameProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     roomRef.current = room;
   }, [room]);
-  useEffect(() => {
-    roundRef.current = round;
-  }, [round]);
 
   const authenticate = useCallback(
     (input: AuthInput) => {
@@ -679,12 +531,31 @@ export function GameProvider({ children }: { children: ReactNode }) {
     [connectInternal, pushToast, sendMessage],
   );
 
-  const createRoom = useCallback(() => withAction("create", { type: "createRoom" }), [withAction]);
+  const createRoom = useCallback(
+    (difficulty?: MatchDifficulty) =>
+      withAction(
+        "create",
+        difficulty ? { type: "createRoom", difficulty } : { type: "createRoom" },
+      ),
+    [withAction],
+  );
   const joinRoom = useCallback(
     (code: string) => withAction("join", { type: "joinRoom", code: code.trim().toUpperCase() }),
     [withAction],
   );
-  const quickMatch = useCallback(() => withAction("quick", { type: "quickMatch" }), [withAction]);
+  const quickMatch = useCallback(
+    (difficulty?: MatchDifficulty) =>
+      withAction("quick", difficulty ? { type: "quickMatch", difficulty } : { type: "quickMatch" }),
+    [withAction],
+  );
+  const setDifficulty = useCallback(
+    (difficulty: MatchDifficulty) => {
+      if (!sendMessage({ type: "setDifficulty", difficulty })) {
+        pushToast({ tone: "error", title: "Not connected", message: "Reconnecting to the arena…" });
+      }
+    },
+    [pushToast, sendMessage],
+  );
   const setReady = useCallback(
     (ready: boolean) => {
       if (!sendMessage({ type: "ready", ready })) {
@@ -718,32 +589,13 @@ export function GameProvider({ children }: { children: ReactNode }) {
     }
   }, [pushToast, sendMessage]);
 
-  const submitMove = useCallback(
-    (move: unknown, onResult: (result: MoveResultMessage) => void) => {
-      const current = roundRef.current;
-      if (!current) return;
-      pendingMoveRef.current = { roundId: current.roundId, handler: onResult };
-      if (!sendMessage({ type: "submitMove", roundId: current.roundId, move })) {
-        pendingMoveRef.current = null;
-        // Release the round UI immediately with a synthetic failure.
-        onResult({
-          v: PROTOCOL_VERSION,
-          type: "moveResult",
-          roundId: current.roundId,
-          ok: false,
-          reason: "Not connected",
-          explanation: "Your move was not sent. Reconnecting to the arena…",
-        });
-        pushToast({ tone: "error", title: "Not connected", message: "Your move was not sent." });
-      }
-    },
-    [pushToast, sendMessage],
-  );
-
-  const useSabotage = useCallback(
-    (type: SabotageType, targetId: string) => {
-      if (!sendMessage({ type: "useSabotage", sabotageType: type, targetId })) {
-        pushToast({ tone: "error", title: "Not connected", message: "Sabotage was not sent." });
+  const answer = useCallback(
+    (questionId: string, choiceIndex: number) => {
+      // Lock the UI immediately; the server ack is authoritative.
+      setAnsweredChoice(choiceIndex);
+      if (!sendMessage({ type: "answer", questionId, choiceIndex })) {
+        setAnsweredChoice(null);
+        pushToast({ tone: "error", title: "Not connected", message: "Your answer was not sent." });
       }
     },
     [pushToast, sendMessage],
@@ -764,30 +616,27 @@ export function GameProvider({ children }: { children: ReactNode }) {
       authError,
       room,
       countdown,
-      round,
-      scores,
-      roundEnd,
+      question,
+      questionEnd,
       matchEnd,
+      answeredChoice,
+      answerAck,
       leaderboard,
       leaderboardLoading,
-      effects,
-      sabotageUsed,
       feed,
       toasts,
-      moveFeedback,
-      scoreFlash,
       serverOffset,
       authenticate,
       logout,
       createRoom,
       joinRoom,
       quickMatch,
+      setDifficulty,
       setReady,
       leaveRoom,
       leaveAndQuickMatch,
       requestLeaderboard,
-      submitMove,
-      useSabotage,
+      answer,
       dismissToast,
       clearAuthError,
     }),
@@ -799,30 +648,27 @@ export function GameProvider({ children }: { children: ReactNode }) {
       authError,
       room,
       countdown,
-      round,
-      scores,
-      roundEnd,
+      question,
+      questionEnd,
       matchEnd,
+      answeredChoice,
+      answerAck,
       leaderboard,
       leaderboardLoading,
-      effects,
-      sabotageUsed,
       feed,
       toasts,
-      moveFeedback,
-      scoreFlash,
       serverOffset,
       authenticate,
       logout,
       createRoom,
       joinRoom,
       quickMatch,
+      setDifficulty,
       setReady,
       leaveRoom,
       leaveAndQuickMatch,
       requestLeaderboard,
-      submitMove,
-      useSabotage,
+      answer,
       dismissToast,
       clearAuthError,
     ],
@@ -837,7 +683,7 @@ export function useGame(): GameContextValue {
   return value;
 }
 
-/** A ticking server clock for countdowns and round timers. */
+/** A ticking server clock for countdowns and question timers. */
 export function useServerNow(intervalMs = 100): number {
   const { serverOffset } = useGame();
   const [now, setNow] = useState(() => Date.now() + serverOffset);

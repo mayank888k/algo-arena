@@ -10,7 +10,7 @@ import {
   readRequestId,
 } from "../src/index";
 
-describe("protocol v1 — client messages", () => {
+describe("protocol v2 — client messages", () => {
   it("parses an auth message and keeps the requestId", () => {
     const result = parseClientMessage({
       v: PROTOCOL_VERSION,
@@ -24,41 +24,54 @@ describe("protocol v1 — client messages", () => {
   });
 
   it("normalizes room codes to uppercase", () => {
-    const result = parseClientMessage({ v: 1, type: "joinRoom", code: "ab2c3d" });
+    const result = parseClientMessage({ v: PROTOCOL_VERSION, type: "joinRoom", code: "ab2c3d" });
     expect(result.ok).toBe(true);
     if (!result.ok || result.data.type !== "joinRoom") return;
     expect(result.data.code).toBe("AB2C3D");
   });
 
   it("rejects malformed room codes", () => {
-    expect(parseClientMessage({ v: 1, type: "joinRoom", code: "ABC" }).ok).toBe(false);
-    expect(parseClientMessage({ v: 1, type: "joinRoom", code: "ABC!@#" }).ok).toBe(false);
+    expect(parseClientMessage({ v: 2, type: "joinRoom", code: "ABC" }).ok).toBe(false);
+    expect(parseClientMessage({ v: 2, type: "joinRoom", code: "ABC!@#" }).ok).toBe(false);
   });
 
-  it("accepts arbitrary round move payloads for per-engine validation", () => {
+  it("accepts a deck difficulty on create and quick match", () => {
+    const create = parseClientMessage({ v: 2, type: "createRoom", difficulty: "hard" });
+    expect(create.ok).toBe(true);
+    const quick = parseClientMessage({ v: 2, type: "quickMatch", difficulty: "mixed" });
+    expect(quick.ok).toBe(true);
+    expect(parseClientMessage({ v: 2, type: "createRoom", difficulty: "insane" }).ok).toBe(false);
+  });
+
+  it("parses host difficulty changes", () => {
+    const result = parseClientMessage({ v: 2, type: "setDifficulty", difficulty: "medium" });
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.data.type !== "setDifficulty") return;
+    expect(result.data.difficulty).toBe("medium");
+  });
+
+  it("parses an answer intent and requires a valid option index", () => {
     const result = parseClientMessage({
-      v: 1,
-      type: "submitMove",
-      roundId: "r_1",
-      move: { node: 7, path: [1, 2, 7] },
+      v: 2,
+      type: "answer",
+      questionId: "dsa-easy-001",
+      choiceIndex: 2,
     });
     expect(result.ok).toBe(true);
-    if (!result.ok || result.data.type !== "submitMove") return;
-    expect(result.data.move).toEqual({ node: 7, path: [1, 2, 7] });
+    if (!result.ok || result.data.type !== "answer") return;
+    expect(result.data).toMatchObject({ questionId: "dsa-easy-001", choiceIndex: 2 });
+
+    expect(parseClientMessage({ v: 2, type: "answer", questionId: "q", choiceIndex: 4 }).ok).toBe(
+      false,
+    );
+    expect(parseClientMessage({ v: 2, type: "answer", questionId: "q" }).ok).toBe(false);
   });
 
-  it("rejects unknown sabotage types and oversized names", () => {
+  it("rejects unknown message types and oversized names", () => {
+    expect(parseClientMessage({ v: 2, type: "submitMove", roundId: "r_1" }).ok).toBe(false);
     expect(
       parseClientMessage({
-        v: 1,
-        type: "useSabotage",
-        sabotageType: "rm-rf",
-        targetId: "u_1",
-      }).ok,
-    ).toBe(false);
-    expect(
-      parseClientMessage({
-        v: 1,
+        v: 2,
         type: "auth",
         name: "x".repeat(MAX_NAME_LENGTH + 1),
       }).ok,
@@ -66,29 +79,29 @@ describe("protocol v1 — client messages", () => {
   });
 
   it("parses a leaderboard request", () => {
-    const result = parseClientMessage({ v: 1, type: "leaderboard", requestId: "lb-1" });
+    const result = parseClientMessage({ v: 2, type: "leaderboard", requestId: "lb-1" });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.data).toMatchObject({ type: "leaderboard", requestId: "lb-1" });
   });
 
   it("rejects unknown keys instead of silently accepting them", () => {
-    expect(parseClientMessage({ v: 1, type: "createRoom", admin: true }).ok).toBe(false);
+    expect(parseClientMessage({ v: 2, type: "createRoom", admin: true }).ok).toBe(false);
   });
 
   it("rejects the wrong protocol version", () => {
-    expect(parseClientMessage({ v: 2, type: "createRoom" }).ok).toBe(false);
+    expect(parseClientMessage({ v: 1, type: "createRoom" }).ok).toBe(false);
   });
 
   it("returns issue paths, not raw values, on failure", () => {
-    const result = parseClientMessage({ v: 1, type: "ready", ready: "yes" });
+    const result = parseClientMessage({ v: 2, type: "ready", ready: "yes" });
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.details.join(" ")).toContain("ready");
   });
 });
 
-describe("protocol v1 — server messages", () => {
+describe("protocol v2 — server messages", () => {
   const player = {
     id: "u_1",
     name: "Ada",
@@ -98,53 +111,156 @@ describe("protocol v1 — server messages", () => {
     isHost: true,
     score: 0,
     streak: 0,
-    lives: 3,
+    correctCount: 0,
+    answered: false,
     placement: null,
   };
 
+  const room = {
+    code: "ABC234",
+    phase: "lobby" as const,
+    revision: 1,
+    maxPlayers: 4 as const,
+    players: [player],
+    allReady: false,
+    difficulty: "mixed" as const,
+    question: null,
+    questionIndex: 0,
+    questionCount: 20 as const,
+    createdAt: 1_700_000_000_000,
+  };
+
   it("round-trips a roomState snapshot", () => {
-    const message = {
+    const result = parseServerMessage({
       v: PROTOCOL_VERSION,
       type: "roomState",
-      room: {
-        code: "ABC234",
-        phase: "lobby",
-        revision: 1,
-        maxPlayers: 4,
-        players: [player],
-        allReady: false,
-        round: null,
-        createdAt: 1_700_000_000_000,
-      },
+      room,
       serverTime: 1_700_000_000_100,
-    };
-    const result = parseServerMessage(message);
+    });
     expect(result.ok).toBe(true);
     if (!result.ok || result.data.type !== "roomState") return;
     expect(result.data.room?.players[0]?.name).toBe("Ada");
+    expect(result.data.room?.difficulty).toBe("mixed");
   });
 
   it("allows an empty room state after leaving", () => {
-    expect(parseServerMessage({ v: 1, type: "roomState", room: null, serverTime: 1 }).ok).toBe(
+    expect(parseServerMessage({ v: 2, type: "roomState", room: null, serverTime: 1 }).ok).toBe(
       true,
     );
   });
 
+  it("round-trips a questionStart without a correct answer", () => {
+    const result = parseServerMessage({
+      v: 2,
+      type: "questionStart",
+      questionId: "q_1",
+      questionIndex: 0,
+      questionCount: 20,
+      topic: "sql",
+      difficulty: "medium",
+      prompt: "Which clause filters groups?",
+      options: ["WHERE", "HAVING", "ORDER BY", "LIMIT"],
+      startsAt: 1_000,
+      endsAt: 16_000,
+      timeLimitMs: 15_000,
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects a questionStart that leaks the correct index", () => {
+    expect(
+      parseServerMessage({
+        v: 2,
+        type: "questionStart",
+        questionId: "q_1",
+        questionIndex: 0,
+        questionCount: 20,
+        topic: "sql",
+        difficulty: "medium",
+        prompt: "Which clause filters groups?",
+        options: ["WHERE", "HAVING", "ORDER BY", "LIMIT"],
+        correctIndex: 1,
+        startsAt: 1_000,
+        endsAt: 16_000,
+        timeLimitMs: 15_000,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("round-trips answerAck and questionEnd", () => {
+    expect(
+      parseServerMessage({
+        v: 2,
+        type: "answerAck",
+        questionId: "q_1",
+        choiceIndex: 1,
+      }).ok,
+    ).toBe(true);
+
+    const end = parseServerMessage({
+      v: 2,
+      type: "questionEnd",
+      questionId: "q_1",
+      questionIndex: 0,
+      questionCount: 20,
+      topic: "sql",
+      difficulty: "medium",
+      correctIndex: 1,
+      explanation: "HAVING filters after aggregation.",
+      results: [
+        {
+          playerId: "u_1",
+          choiceIndex: 1,
+          correct: true,
+          scoreDelta: 150,
+          score: 150,
+          streak: 1,
+          correctCount: 1,
+        },
+        {
+          playerId: "u_2",
+          choiceIndex: null,
+          correct: false,
+          scoreDelta: 0,
+          score: 0,
+          streak: 0,
+          correctCount: 0,
+        },
+      ],
+      standings: [
+        { playerId: "u_1", name: "Ada", score: 150, correctCount: 1, placement: 1 },
+        { playerId: "u_2", name: "Grace", score: 0, correctCount: 0, placement: 2 },
+      ],
+      nextQuestionStartsAt: 21_000,
+    });
+    expect(end.ok).toBe(true);
+  });
+
+  it("round-trips matchEnd with rating deltas", () => {
+    const result = parseServerMessage({
+      v: 2,
+      type: "matchEnd",
+      standings: [{ playerId: "u_1", name: "Ada", score: 900, correctCount: 6, placement: 1 }],
+      ratingDeltas: [{ playerId: "u_1", delta: 12 }],
+    });
+    expect(result.ok).toBe(true);
+  });
+
   it("parses error messages with correlation details", () => {
     const result = parseServerMessage({
-      v: 1,
+      v: 2,
       type: "error",
-      code: "rate_limited",
-      message: "Slow down",
+      code: "question_not_active",
+      message: "No question is active right now.",
       requestId: "req-9",
       details: ["ready: expected boolean"],
-      serverVersion: 1,
+      serverVersion: 2,
     });
     expect(result.ok).toBe(true);
   });
 
   it("rejects an invalid error code", () => {
-    expect(parseServerMessage({ v: 1, type: "error", code: "wat", message: "nope" }).ok).toBe(
+    expect(parseServerMessage({ v: 2, type: "error", code: "wat", message: "nope" }).ok).toBe(
       false,
     );
   });
@@ -159,7 +275,7 @@ describe("protocol v1 — server messages", () => {
       wins: 3,
     };
     const result = parseServerMessage({
-      v: 1,
+      v: 2,
       type: "leaderboard",
       entries: [entry],
       you: entry,
@@ -172,7 +288,7 @@ describe("protocol v1 — server messages", () => {
 
     expect(
       parseServerMessage({
-        v: 1,
+        v: 2,
         type: "leaderboard",
         entries: [],
         you: null,
@@ -183,7 +299,7 @@ describe("protocol v1 — server messages", () => {
 
     expect(
       parseServerMessage({
-        v: 1,
+        v: 2,
         type: "leaderboard",
         entries: [{ ...entry, rank: 0 }],
         you: null,
@@ -196,8 +312,8 @@ describe("protocol v1 — server messages", () => {
 
 describe("protocol helpers", () => {
   it("reads envelope versions without full validation", () => {
-    expect(readEnvelopeVersion({ v: 1, type: "auth" })).toBe(1);
-    expect(readEnvelopeVersion({ v: "1" })).toBeNull();
+    expect(readEnvelopeVersion({ v: 2, type: "auth" })).toBe(2);
+    expect(readEnvelopeVersion({ v: "2" })).toBeNull();
     expect(readEnvelopeVersion(null)).toBeNull();
   });
 

@@ -2,13 +2,14 @@ import { z } from "zod";
 
 import {
   LEADERBOARD_SIZE,
-  MAX_LIVES,
+  MATCH_DIFFICULTIES,
   MAX_NAME_LENGTH,
   MAX_PLAYERS,
   PROTOCOL_VERSION,
+  QUESTION_COUNT,
+  QUIZ_DIFFICULTIES,
+  QUIZ_TOPICS,
   ROOM_CODE_LENGTH,
-  ROUND_KINDS,
-  SABOTAGE_TYPES,
 } from "./constants.js";
 
 /* -------------------------------------------------------------------------- */
@@ -17,8 +18,9 @@ import {
 
 export const protocolVersionSchema = z.literal(PROTOCOL_VERSION);
 
-export const roundKindSchema = z.enum(ROUND_KINDS);
-export const sabotageTypeSchema = z.enum(SABOTAGE_TYPES);
+export const quizTopicSchema = z.enum(QUIZ_TOPICS);
+export const quizDifficultySchema = z.enum(QUIZ_DIFFICULTIES);
+export const matchDifficultySchema = z.enum(MATCH_DIFFICULTIES);
 
 /** Stable machine-readable error codes shared by client and server. */
 export const ERROR_CODES = [
@@ -36,10 +38,9 @@ export const ERROR_CODES = [
   "already_in_room",
   "not_in_room",
   "not_host",
-  "round_not_active",
-  "invalid_move",
-  "sabotage_unavailable",
-  "sabotage_blocked",
+  "question_not_active",
+  "already_answered",
+  "invalid_answer",
   "email_taken",
   "invalid_credentials",
   "weak_password",
@@ -51,7 +52,6 @@ export type ErrorCode = z.infer<typeof errorCodeSchema>;
 
 const idSchema = z.string().min(1).max(64);
 const timestampSchema = z.number().int().nonnegative();
-const shortTextSchema = z.string().min(1).max(200);
 
 /* -------------------------------------------------------------------------- */
 /* Public game shapes (safe to send to every client)                           */
@@ -61,7 +61,7 @@ export const roomPhaseSchema = z.enum([
   "lobby",
   "countdown",
   "playing",
-  "roundEnd",
+  "reveal",
   "matchEnd",
   "closed",
 ]);
@@ -77,24 +77,28 @@ export const publicPlayerSchema = z
     isHost: z.boolean(),
     score: z.number().nonnegative(),
     streak: z.number().int().nonnegative(),
-    lives: z.number().int().min(0).max(MAX_LIVES),
+    correctCount: z.number().int().nonnegative(),
+    /** True once this player has locked an answer for the active question. */
+    answered: z.boolean(),
     placement: z.number().int().positive().nullable(),
   })
   .strict();
 export type PublicPlayer = z.infer<typeof publicPlayerSchema>;
 
-export const publicRoundSchema = z
+/** Metadata only: the prompt and options travel in `questionStart`. */
+export const publicQuestionSchema = z
   .object({
     id: idSchema,
-    /** Zero-based round index; the UI displays index + 1. */
+    /** Zero-based question index; the UI displays index + 1. */
     index: z.number().int().nonnegative(),
-    kind: roundKindSchema,
+    topic: quizTopicSchema,
+    difficulty: quizDifficultySchema,
     startsAt: timestampSchema,
     endsAt: timestampSchema,
     timeLimitMs: z.number().int().positive(),
   })
   .strict();
-export type PublicRound = z.infer<typeof publicRoundSchema>;
+export type PublicQuestion = z.infer<typeof publicQuestionSchema>;
 
 export const publicRoomSchema = z
   .object({
@@ -105,7 +109,10 @@ export const publicRoomSchema = z
     maxPlayers: z.literal(MAX_PLAYERS),
     players: z.array(publicPlayerSchema).max(MAX_PLAYERS),
     allReady: z.boolean(),
-    round: publicRoundSchema.nullable(),
+    difficulty: matchDifficultySchema,
+    question: publicQuestionSchema.nullable(),
+    questionIndex: z.number().int().nonnegative(),
+    questionCount: z.literal(QUESTION_COUNT),
     createdAt: timestampSchema,
   })
   .strict();
@@ -116,10 +123,25 @@ export const publicStandingSchema = z
     playerId: idSchema,
     name: z.string().min(1).max(MAX_NAME_LENGTH),
     score: z.number().nonnegative(),
+    correctCount: z.number().int().nonnegative(),
     placement: z.number().int().positive(),
   })
   .strict();
 export type PublicStanding = z.infer<typeof publicStandingSchema>;
+
+export const answerResultSchema = z
+  .object({
+    playerId: idSchema,
+    /** Null when the player did not answer before the timer expired. */
+    choiceIndex: z.number().int().min(0).max(3).nullable(),
+    correct: z.boolean(),
+    scoreDelta: z.number().nonnegative(),
+    score: z.number().nonnegative(),
+    streak: z.number().int().nonnegative(),
+    correctCount: z.number().int().nonnegative(),
+  })
+  .strict();
+export type AnswerResult = z.infer<typeof answerResultSchema>;
 
 /* -------------------------------------------------------------------------- */
 /* Client -> server                                                            */
@@ -148,7 +170,11 @@ export const authMessageSchema = z
   .strict();
 
 export const createRoomMessageSchema = z
-  .object({ ...clientBase, type: z.literal("createRoom") })
+  .object({
+    ...clientBase,
+    type: z.literal("createRoom"),
+    difficulty: matchDifficultySchema.optional(),
+  })
   .strict();
 
 export const joinRoomMessageSchema = z
@@ -164,29 +190,32 @@ export const joinRoomMessageSchema = z
   .strict();
 
 export const quickMatchMessageSchema = z
-  .object({ ...clientBase, type: z.literal("quickMatch") })
+  .object({
+    ...clientBase,
+    type: z.literal("quickMatch"),
+    difficulty: matchDifficultySchema.optional(),
+  })
+  .strict();
+
+export const setDifficultyMessageSchema = z
+  .object({
+    ...clientBase,
+    type: z.literal("setDifficulty"),
+    difficulty: matchDifficultySchema,
+  })
   .strict();
 
 export const readyMessageSchema = z
   .object({ ...clientBase, type: z.literal("ready"), ready: z.boolean() })
   .strict();
 
-export const submitMoveMessageSchema = z
+export const answerMessageSchema = z
   .object({
     ...clientBase,
-    type: z.literal("submitMove"),
-    roundId: idSchema,
-    /** Validated per round engine on the server; never trusted as a score. */
-    move: z.unknown(),
-  })
-  .strict();
-
-export const useSabotageMessageSchema = z
-  .object({
-    ...clientBase,
-    type: z.literal("useSabotage"),
-    sabotageType: sabotageTypeSchema,
-    targetId: idSchema,
+    type: z.literal("answer"),
+    questionId: idSchema,
+    /** Index into the four options; the server never trusts a score. */
+    choiceIndex: z.number().int().min(0).max(3),
   })
   .strict();
 
@@ -202,9 +231,9 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   createRoomMessageSchema,
   joinRoomMessageSchema,
   quickMatchMessageSchema,
+  setDifficultyMessageSchema,
   readyMessageSchema,
-  submitMoveMessageSchema,
-  useSabotageMessageSchema,
+  answerMessageSchema,
   leaveMessageSchema,
   leaderboardRequestMessageSchema,
 ]);
@@ -250,79 +279,52 @@ export const countdownMessageSchema = z
   .object({
     ...serverBase,
     type: z.literal("countdown"),
-    roundIndex: z.number().int().nonnegative(),
     startsAt: timestampSchema,
     durationMs: z.number().int().nonnegative(),
   })
   .strict();
 
-export const roundStartMessageSchema = z
+export const questionStartMessageSchema = z
   .object({
     ...serverBase,
-    type: z.literal("roundStart"),
-    roundId: idSchema,
-    roundIndex: z.number().int().nonnegative(),
-    kind: roundKindSchema,
-    /** Public puzzle data only. Seeds and solutions never leave the server. */
-    puzzle: z.record(z.string(), z.unknown()),
+    type: z.literal("questionStart"),
+    questionId: idSchema,
+    questionIndex: z.number().int().nonnegative(),
+    questionCount: z.literal(QUESTION_COUNT),
+    topic: quizTopicSchema,
+    difficulty: quizDifficultySchema,
+    prompt: z.string().min(1).max(400),
+    /** Exactly four options. The correct index never leaves the server. */
+    options: z.array(z.string().min(1).max(200)).length(4),
     startsAt: timestampSchema,
     endsAt: timestampSchema,
     timeLimitMs: z.number().int().positive(),
   })
   .strict();
 
-export const moveResultMessageSchema = z
+export const answerAckMessageSchema = z
   .object({
     ...serverBase,
-    type: z.literal("moveResult"),
-    roundId: idSchema,
-    ok: z.boolean(),
-    reason: shortTextSchema.optional(),
-    explanation: z.string().min(1).max(500).optional(),
-    lifeLost: z.boolean().optional(),
-    scoreDelta: z.number().optional(),
+    type: z.literal("answerAck"),
+    questionId: idSchema,
+    choiceIndex: z.number().int().min(0).max(3),
   })
   .strict();
 
-export const scorePlayerSchema = z
-  .object({
-    id: idSchema,
-    score: z.number().nonnegative(),
-    roundScore: z.number().nonnegative(),
-    streak: z.number().int().nonnegative(),
-    delta: z.number(),
-  })
-  .strict();
-
-export const scoreUpdateMessageSchema = z
+export const questionEndMessageSchema = z
   .object({
     ...serverBase,
-    type: z.literal("scoreUpdate"),
-    players: z.array(scorePlayerSchema).max(MAX_PLAYERS),
-    reason: shortTextSchema.optional(),
-  })
-  .strict();
-
-export const sabotageAppliedMessageSchema = z
-  .object({
-    ...serverBase,
-    type: z.literal("sabotageApplied"),
-    sabotageType: sabotageTypeSchema,
-    byId: idSchema,
-    targetId: idSchema,
-    endsAt: timestampSchema,
-  })
-  .strict();
-
-export const roundEndMessageSchema = z
-  .object({
-    ...serverBase,
-    type: z.literal("roundEnd"),
-    roundId: idSchema,
-    roundIndex: z.number().int().nonnegative(),
-    kind: roundKindSchema,
+    type: z.literal("questionEnd"),
+    questionId: idSchema,
+    questionIndex: z.number().int().nonnegative(),
+    questionCount: z.literal(QUESTION_COUNT),
+    topic: quizTopicSchema,
+    difficulty: quizDifficultySchema,
+    correctIndex: z.number().int().min(0).max(3),
+    explanation: z.string().min(1).max(500),
+    results: z.array(answerResultSchema).max(MAX_PLAYERS),
     standings: z.array(publicStandingSchema).max(MAX_PLAYERS),
-    nextRoundStartsAt: timestampSchema.nullable(),
+    nextQuestionStartsAt: timestampSchema.nullable(),
   })
   .strict();
 
@@ -386,11 +388,9 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
   sessionMessageSchema,
   roomStateMessageSchema,
   countdownMessageSchema,
-  roundStartMessageSchema,
-  moveResultMessageSchema,
-  scoreUpdateMessageSchema,
-  sabotageAppliedMessageSchema,
-  roundEndMessageSchema,
+  questionStartMessageSchema,
+  answerAckMessageSchema,
+  questionEndMessageSchema,
   matchEndMessageSchema,
   leaderboardMessageSchema,
   errorMessageSchema,
@@ -402,11 +402,9 @@ export type ServerMessageType = ServerMessage["type"];
 export type SessionMessage = Extract<ServerMessage, { type: "session" }>;
 export type RoomStateMessage = Extract<ServerMessage, { type: "roomState" }>;
 export type ErrorMessage = Extract<ServerMessage, { type: "error" }>;
-export type RoundStartMessage = Extract<ServerMessage, { type: "roundStart" }>;
-export type MoveResultMessage = Extract<ServerMessage, { type: "moveResult" }>;
-export type ScoreUpdateMessage = Extract<ServerMessage, { type: "scoreUpdate" }>;
-export type SabotageAppliedMessage = Extract<ServerMessage, { type: "sabotageApplied" }>;
-export type RoundEndMessage = Extract<ServerMessage, { type: "roundEnd" }>;
+export type QuestionStartMessage = Extract<ServerMessage, { type: "questionStart" }>;
+export type AnswerAckMessage = Extract<ServerMessage, { type: "answerAck" }>;
+export type QuestionEndMessage = Extract<ServerMessage, { type: "questionEnd" }>;
 export type MatchEndMessage = Extract<ServerMessage, { type: "matchEnd" }>;
 export type CountdownMessage = Extract<ServerMessage, { type: "countdown" }>;
 export type LeaderboardMessage = Extract<ServerMessage, { type: "leaderboard" }>;

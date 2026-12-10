@@ -316,7 +316,7 @@ describe("http health", () => {
     const body = (await response.json()) as Record<string, unknown>;
 
     expect(response.status).toBe(200);
-    expect(body).toMatchObject({ ok: true, game: "Algo Arena", protocol: 1 });
+    expect(body).toMatchObject({ ok: true, game: "Algo Arena", protocol: 2 });
     expect(body).not.toHaveProperty("jwtSecret");
     expect(body).not.toHaveProperty("mongoUri");
   });

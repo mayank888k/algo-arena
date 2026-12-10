@@ -9,10 +9,10 @@ import { LeaderboardDialog } from "./LeaderboardDialog";
 import {
   ArrowRightIcon,
   BoltIcon,
+  CheckIcon,
   CrownIcon,
   DoorIcon,
   FlameIcon,
-  HeartIcon,
   LoaderIcon,
   SparkIcon,
   TrophyIcon,
@@ -100,6 +100,8 @@ function StandingsRow({
         </strong>
         <small>
           {standing.placement === 1 ? "Match winner" : `${ordinal(standing.placement)} place`}
+          {" · "}
+          {standing.correctCount}/20 correct
         </small>
       </div>
       <strong className="standings-row__score">{Math.round(standing.score)}</strong>
@@ -191,10 +193,10 @@ export function ResultsScreen() {
         <p className="results-head__lede">
           {isWinner
             ? session.user.isGuest
-              ? "You out-thought the room across all five rounds. Create an account to put a rating on this run."
-              : "You out-thought the room across all five rounds. The board has been updated."
+              ? "You out-thought the room across twenty questions. Create an account to put a rating on this run."
+              : "You out-thought the room across twenty questions. The board has been updated."
             : me
-              ? `You finished ${ordinal(me.placement)} of 4. Every round is a lesson — run it back.`
+              ? `You finished ${ordinal(me.placement)} of 4 with ${me.correctCount}/20 correct. Run it back.`
               : "Standings are locked and ratings are written."}
         </p>
         <div className="results-head__chips">
@@ -202,14 +204,14 @@ export function ResultsScreen() {
             <TrophyIcon size={14} /> {me ? `${ordinal(me.placement)} place` : "Ranked match"}
           </span>
           <span className="badge badge--soft">
-            <BoltIcon size={14} /> {me ? `${Math.round(me.score)} points` : "5 rounds"}
+            <BoltIcon size={14} /> {me ? `${Math.round(me.score)} points` : "20 questions"}
           </span>
           <span className={cn("badge", myDelta >= 0 ? "badge--success" : "badge--danger")}>
             <FlameIcon size={14} />
             {session.user.isGuest ? "Guest · unrated" : `${formatDelta(myDelta)} Elo`}
           </span>
           <span className="badge badge--soft">
-            <HeartIcon size={14} /> Match history saved
+            <CheckIcon size={14} /> Match history saved
           </span>
         </div>
       </header>
@@ -276,7 +278,7 @@ export function ResultsScreen() {
 
           <section className="panel results-actions">
             <h3>Run it back?</h3>
-            <p>Quick match drops you into the next open lobby with a fresh five-round slate.</p>
+            <p>Quick match drops you into the next open lobby with a fresh twenty-question deck.</p>
             <button
               className="button button--primary button--lg"
               onClick={rematch}

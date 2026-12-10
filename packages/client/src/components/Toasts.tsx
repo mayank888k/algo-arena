@@ -1,10 +1,9 @@
 import { useGame } from "../state/GameContext";
 import type { Toast } from "../state/GameContext";
-import { BugIcon, CheckIcon, CloseIcon, EyeIcon, PercentIcon } from "./Icons";
+import { CheckIcon, CloseIcon, EyeIcon, PercentIcon } from "./Icons";
 
 function ToastGlyph({ tone }: { tone: Toast["tone"] }) {
   if (tone === "success") return <CheckIcon size={18} />;
-  if (tone === "sabotage") return <BugIcon size={18} />;
   if (tone === "warning") return <EyeIcon size={18} />;
   if (tone === "error") return <PercentIcon size={18} />;
   return <span className="toast__dot" />;

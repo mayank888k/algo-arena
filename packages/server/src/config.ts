@@ -1,4 +1,10 @@
-import { LEADERBOARD_REFRESH_MS, MAX_MESSAGE_BYTES, SESSION_TTL_MS } from "@algo-arena/shared";
+import {
+  LEADERBOARD_REFRESH_MS,
+  MATCH_COUNTDOWN_MS,
+  MAX_MESSAGE_BYTES,
+  QUESTION_REVEAL_MS,
+  SESSION_TTL_MS,
+} from "@algo-arena/shared";
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "silent";
 
@@ -44,12 +50,12 @@ export interface ServerConfig {
   sessionTtlMs: number;
   roomIdleTimeoutMs: number;
   cleanupIntervalMs: number;
-  /** Delay before each round turns from countdown to playing. */
+  /** Delay before question one begins after the lobby locks. */
   matchCountdownMs: number;
-  /** How long standings stay on screen between rounds. */
-  matchRoundEndMs: number;
-  /** Test/tuning override for every round's time limit. Null uses the engine default. */
-  matchRoundTimeLimitMs: number | null;
+  /** How long the correct answer stays on screen between questions. */
+  matchRevealMs: number;
+  /** Test/tuning override for every question's time limit. Null uses the difficulty default. */
+  matchQuestionTimeLimitMs: number | null;
   /** HS256 signing secret. Empty means "generate an ephemeral secret" (dev only). */
   jwtSecret: string;
   /** Atlas connection string. Empty runs the in-memory persistence fallback. */
@@ -83,9 +89,9 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   sessionTtlMs: SESSION_TTL_MS,
   roomIdleTimeoutMs: 30 * MINUTE,
   cleanupIntervalMs: 30_000,
-  matchCountdownMs: 3_000,
-  matchRoundEndMs: 4_000,
-  matchRoundTimeLimitMs: null,
+  matchCountdownMs: MATCH_COUNTDOWN_MS,
+  matchRevealMs: QUESTION_REVEAL_MS,
+  matchQuestionTimeLimitMs: null,
   jwtSecret: "",
   mongodbUri: "",
   mongodbDbName: "algo_arena",
@@ -205,14 +211,16 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       0,
       60_000,
     ),
-    matchRoundEndMs: intFromEnv(
+    matchRevealMs: intFromEnv(
       env,
-      "MATCH_ROUND_END_MS",
-      DEFAULT_SERVER_CONFIG.matchRoundEndMs,
+      "MATCH_REVEAL_MS",
+      intFromEnv(env, "MATCH_ROUND_END_MS", DEFAULT_SERVER_CONFIG.matchRevealMs, 0, 60_000),
       0,
       60_000,
     ),
-    matchRoundTimeLimitMs: nullableIntFromEnv(env, "MATCH_ROUND_TIME_LIMIT_MS", 1_000, 600_000),
+    matchQuestionTimeLimitMs:
+      nullableIntFromEnv(env, "MATCH_QUESTION_TIME_LIMIT_MS", 1_000, 600_000) ??
+      nullableIntFromEnv(env, "MATCH_ROUND_TIME_LIMIT_MS", 1_000, 600_000),
     jwtSecret: env.JWT_SECRET?.trim() ?? "",
     mongodbUri: env.MONGODB_URI?.trim() ?? "",
     mongodbDbName: env.MONGODB_DB?.trim() || DEFAULT_SERVER_CONFIG.mongodbDbName,

@@ -1,51 +1,54 @@
-import { MAX_PLAYERS, PROTOCOL_VERSION, ROUND_COUNT, ROUND_KINDS } from "@algo-arena/shared";
+import {
+  MAX_PLAYERS,
+  PROTOCOL_VERSION,
+  QUESTION_COUNT,
+  QUESTION_TIME_LIMITS_MS,
+} from "@algo-arena/shared";
 import type {
+  AnswerResult,
   ErrorCode,
   PublicStanding,
-  RoundKind,
-  SabotageType,
+  QuestionEndMessage,
+  QuizDifficulty,
+  QuizTopic,
   ServerMessage,
 } from "@algo-arena/shared";
 
-import type { Room, RoomPlayer } from "./room.js";
-import { bumpRoom, resetPlayerForMatch } from "./room.js";
-import type { RoundRuntime } from "./matchEngine.js";
-import {
-  createInitialProgress,
-  createRoundRuntime,
-  defaultMatchSeed,
-  isRoundComplete,
-  publicPuzzle,
-  validateRoundMove,
-} from "./matchEngine.js";
 import { applyEloDelta, computeEloDeltas } from "./elo.js";
-import { difficultyFromRating, timeLimitFor } from "./rounds/index.js";
+import { buildDeck, RecentQuestions } from "./quiz/deck.js";
+import { createRng } from "./quiz/rng.js";
+import { scoreAnswer } from "./quiz/scoring.js";
+import type { QuizQuestion } from "./quiz/types.js";
+import type { Room, RoomPlayer } from "./room.js";
+import { bumpRoom, isAllReady, resetPlayerForMatch } from "./room.js";
 
 export interface MatchCompletionPlayer {
   userId: string;
   name: string;
   isGuest: boolean;
   score: number;
+  correctCount: number;
   placement: number;
   ratingBefore: number;
   ratingAfter: number;
   delta: number;
 }
 
-export interface MatchCompletionRound {
+export interface MatchCompletionQuestion {
   index: number;
-  kind: RoundKind;
-  difficulty: number;
+  questionId: string;
+  topic: QuizTopic;
+  difficulty: QuizDifficulty;
   startsAt: number;
   endsAt: number;
 }
 
-/** Everything Phase 4 needs to persist one finished match, exactly once. */
+/** Everything persistence needs to store one finished match, exactly once. */
 export interface MatchCompletion {
   roomCode: string;
   startedAt: number;
   endedAt: number;
-  rounds: MatchCompletionRound[];
+  questions: MatchCompletionQuestion[];
   players: MatchCompletionPlayer[];
   ratingDeltas: { playerId: string; delta: number }[];
 }
@@ -55,107 +58,88 @@ export interface MatchHooks {
   send(userId: string, message: ServerMessage): void;
   /** Send one message to every connected player still in the room. */
   broadcast(room: Room, message: ServerMessage): void;
-  /** Re-broadcast the authoritative room snapshot after score/life mutations. */
+  /** Re-broadcast the authoritative room snapshot after score/answer mutations. */
   roomChanged(room: Room): void;
   /** Fired exactly once when a match ends, after ratings are applied. */
   onMatchComplete?(result: MatchCompletion): void;
 }
 
+export type DeckFactory = (room: Room, recent: ReadonlySet<string>) => QuizQuestion[];
+
 export interface MatchOptions {
   countdownMs: number;
-  roundEndMs: number;
-  /** When set, every round uses this limit instead of the engine default. */
-  timeLimitOverrideMs?: number | null;
+  revealMs: number;
+  /** When set, every question uses this limit instead of the difficulty default. */
+  questionTimeLimitMs?: number | null;
   now?: () => number;
-  seedFactory?: (roomCode: string, roundIndex: number, kind: RoundKind) => string;
+  deckFactory?: DeckFactory;
+  recent?: RecentQuestions;
 }
 
-interface ActiveEffect {
-  sabotageType: SabotageType;
-  byId: string;
+interface StoredAnswer {
+  choiceIndex: number;
+  correct: boolean;
+  scoreDelta: number;
+}
+
+interface ActiveQuestion {
+  question: QuizQuestion;
+  index: number;
+  startsAt: number;
   endsAt: number;
+  timeLimitMs: number;
+  answers: Map<string, StoredAnswer>;
 }
 
-interface PlayerMatchState {
-  progress: unknown;
-  /** Points earned in the current round; can be reduced by memoryLeak. */
-  roundPoints: number;
-  /** Points banked from completed rounds. */
-  baseScore: number;
-  completedAt: number | null;
-  sabotageUsed: boolean;
-  effects: ActiveEffect[];
-}
-
-type MatchPhase = "countdown" | "playing" | "roundEnd" | "matchEnd";
+type MatchPhase = "countdown" | "playing" | "reveal" | "matchEnd";
 
 interface MatchState {
   room: Room;
   phase: MatchPhase;
-  roundIndex: number;
-  round: RoundRuntime | null;
-  players: Map<string, PlayerMatchState>;
-  completionOrder: string[];
+  deck: QuizQuestion[];
+  questionIndex: number;
+  active: ActiveQuestion | null;
   timers: Set<NodeJS.Timeout>;
-  roundTimeout: NodeJS.Timeout | null;
+  questionTimer: NodeJS.Timeout | null;
   transitionTimer: NodeJS.Timeout | null;
-  /** Wall-clock start of the current countdown, used to resync reconnecting clients. */
+  /** Wall-clock start of the initial countdown, used to resync reconnecting clients. */
   countdownStartsAt: number | null;
   /** Wall-clock start of the match, persisted with the match record. */
   startedAt: number;
-  /** Summary of every round that actually started. */
-  roundSummaries: MatchCompletionRound[];
+  /** Summary of every question that actually started. */
+  questionSummaries: MatchCompletionQuestion[];
   /** Elo movement computed once at match end, reused for reconnecting clients. */
   ratingDeltas: { playerId: string; delta: number }[];
+  /** Last reveal payload, replayed to a client that reconnects during reveal. */
+  lastQuestionEnd: QuestionEndMessage | null;
 }
-
-/** Streak bonus grows by one step per consecutive correct move, capped. */
-const STREAK_BONUS_CAP = 4;
-/** Placement bonus, in difficulty units, for the first four finishers. */
-const COMPLETION_PLACE_BONUS = [50, 30, 15, 0] as const;
-
-/** 10 points per difficulty, plus a streak multiplier, per accepted move. */
-const MOVE_POINTS_PER_DIFFICULTY = 10;
-/** Completion is worth a base plus a time-remaining fraction, scaled by difficulty. */
-const COMPLETION_BASE_PER_DIFFICULTY = 100;
-
-const EFFECT_DURATION_MS: Record<SabotageType, number> = {
-  fogOfWar: 10_000,
-  hintShield: 10_000,
-  complexityTax: 12_000,
-  memoryLeak: 0,
-};
-
-const MEMORY_LEAK_COST_PER_DIFFICULTY = 20;
 
 function errorMessage(code: ErrorCode, message: string): ServerMessage {
   return { v: PROTOCOL_VERSION, type: "error", code, message };
 }
 
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
-}
-
 /**
- * Authoritative match state machine. All clocks, scores, lives, streaks and
- * sabotage effects live here; clients only receive projections and send intents.
+ * Authoritative quiz state machine. All questions, timers, answers, scores and
+ * ratings live here; clients only receive projections and send answer intents.
  */
 export class MatchManager {
   private readonly matches = new Map<string, MatchState>();
   private readonly hooks: MatchHooks;
   private readonly countdownMs: number;
-  private readonly roundEndMs: number;
-  private readonly timeLimitOverrideMs: number | null;
+  private readonly revealMs: number;
+  private readonly questionTimeLimitOverrideMs: number | null;
   private readonly now: () => number;
-  private readonly seedFactory: (roomCode: string, roundIndex: number, kind: RoundKind) => string;
+  private readonly deckFactory: DeckFactory | null;
+  private readonly recent: RecentQuestions;
 
   constructor(options: MatchOptions, hooks: MatchHooks) {
     this.hooks = hooks;
     this.countdownMs = Math.max(0, options.countdownMs);
-    this.roundEndMs = Math.max(0, options.roundEndMs);
-    this.timeLimitOverrideMs = options.timeLimitOverrideMs ?? null;
+    this.revealMs = Math.max(0, options.revealMs);
+    this.questionTimeLimitOverrideMs = options.questionTimeLimitMs ?? null;
     this.now = options.now ?? Date.now;
-    this.seedFactory = options.seedFactory ?? defaultMatchSeed;
+    this.deckFactory = options.deckFactory ?? null;
+    this.recent = options.recent ?? new RecentQuestions();
   }
 
   hasMatch(roomCode: string): boolean {
@@ -166,193 +150,106 @@ export class MatchManager {
   startMatch(room: Room): void {
     if (this.matches.has(room.code)) return;
     if (room.phase !== "lobby") return;
-    if (room.players.size !== MAX_PLAYERS) return;
-    if (![...room.players.values()].every((player) => player.ready && player.connected)) return;
+    if (!isAllReady(room)) return;
 
+    const deck = this.buildDeck(room);
+    if (deck.length !== QUESTION_COUNT) {
+      throw new Error(`deck must contain exactly ${QUESTION_COUNT} questions`);
+    }
+    this.recent.rememberAll(deck.map((question) => question.id));
+
+    const now = this.now();
     const match: MatchState = {
       room,
       phase: "countdown",
-      roundIndex: -1,
-      round: null,
-      players: new Map(),
-      completionOrder: [],
+      deck,
+      questionIndex: 0,
+      active: null,
       timers: new Set(),
-      roundTimeout: null,
+      questionTimer: null,
       transitionTimer: null,
       countdownStartsAt: null,
-      startedAt: this.now(),
-      roundSummaries: [],
+      startedAt: now,
+      questionSummaries: [],
       ratingDeltas: [],
+      lastQuestionEnd: null,
     };
 
-    for (const player of room.players.values()) {
-      resetPlayerForMatch(player);
-      match.players.set(player.userId, {
-        progress: null,
-        roundPoints: 0,
-        baseScore: 0,
-        completedAt: null,
-        sabotageUsed: false,
-        effects: [],
-      });
-    }
-
+    for (const player of room.players.values()) resetPlayerForMatch(player);
     this.matches.set(room.code, match);
-    this.beginCountdown(match, 0);
+    this.beginCountdown(match);
   }
 
-  handleMove(room: Room, userId: string, roundId: string, move: unknown): void {
+  /** Accept one answer intent. The client never sends correctness or points. */
+  handleAnswer(room: Room, userId: string, questionId: string, choiceIndex: number): void {
     const match = this.matches.get(room.code);
-    if (!match || match.phase !== "playing" || !match.round) {
-      this.hooks.send(userId, errorMessage("round_not_active", "No round is active right now."));
-      return;
-    }
-    if (match.round.id !== roundId) {
+    if (!match || match.phase !== "playing" || !match.active) {
       this.hooks.send(
         userId,
-        errorMessage("round_not_active", "That round is not the active round."),
+        errorMessage("question_not_active", "No question is active right now."),
+      );
+      return;
+    }
+    if (match.active.question.id !== questionId) {
+      this.hooks.send(
+        userId,
+        errorMessage("question_not_active", "That question is not the active question."),
       );
       return;
     }
 
     const player = room.players.get(userId);
-    const state = match.players.get(userId);
-    if (!player || !state) {
+    if (!player) {
       this.hooks.send(userId, errorMessage("not_in_room", "You are not in this match."));
       return;
     }
-    if (player.lives <= 0) {
-      this.sendMoveResult(userId, match.round.id, false, "Eliminated", "You are out of lives.");
-      return;
-    }
-    if (state.completedAt !== null) {
-      this.sendMoveResult(userId, match.round.id, false, "Round complete", "You already finished.");
+    if (match.active.answers.has(userId)) {
+      this.hooks.send(userId, errorMessage("already_answered", "You already answered this one."));
       return;
     }
 
-    const result = validateRoundMove(match.round, state.progress, move);
-    if (!result.ok) {
-      this.handleWrongMove(room, player, state, match, userId, result.reason, result.explanation);
-      return;
-    }
-
-    state.progress = result.nextProgress;
     const now = this.now();
-    const difficulty = match.round.difficulty;
-    const streakAfter = player.streak + 1;
-    let delta =
-      MOVE_POINTS_PER_DIFFICULTY * difficulty +
-      Math.min(streakAfter - 1, STREAK_BONUS_CAP) * difficulty;
-    delta = this.applyComplexityTax(state, delta, now);
-
-    player.streak = streakAfter;
-    state.roundPoints += delta;
-    player.score = state.baseScore + state.roundPoints;
-
-    const completed = isRoundComplete(match.round, state.progress);
-    if (completed && state.completedAt === null) {
-      const completionGain = this.completionBonus(
-        match.round,
-        match.completionOrder.length + 1,
-        now,
-      );
-      const taxed = this.applyComplexityTax(state, completionGain, now);
-      state.completedAt = now;
-      match.completionOrder.push(userId);
-      state.roundPoints += taxed;
-      player.score = state.baseScore + state.roundPoints;
-      delta += taxed;
+    if (now >= match.active.endsAt) {
+      this.hooks.send(userId, errorMessage("question_not_active", "The answer window has closed."));
+      return;
     }
+    if (!Number.isInteger(choiceIndex) || choiceIndex < 0 || choiceIndex > 3) {
+      this.hooks.send(userId, errorMessage("invalid_answer", "Choose one of the four options."));
+      return;
+    }
+
+    const question = match.active.question;
+    const correct = choiceIndex === question.answer;
+    const scored = scoreAnswer({
+      difficulty: question.difficulty,
+      correct,
+      remainingMs: Math.max(0, match.active.endsAt - now),
+      timeLimitMs: match.active.timeLimitMs,
+      streakBefore: player.streak,
+    });
+
+    player.score += scored.scoreDelta;
+    player.streak = scored.streakAfter;
+    player.correctCount += correct ? 1 : 0;
+    player.answered = true;
+
+    match.active.answers.set(userId, {
+      choiceIndex,
+      correct,
+      scoreDelta: scored.scoreDelta,
+    });
+
+    this.hooks.send(userId, {
+      v: PROTOCOL_VERSION,
+      type: "answerAck",
+      questionId: question.id,
+      choiceIndex,
+    });
 
     bumpRoom(room, now);
-    this.sendMoveResult(userId, match.round.id, true, undefined, result.explanation, delta);
-    this.broadcastScore(room, match, userId, delta, "move");
     this.hooks.roomChanged(room);
 
-    if (this.allPlayersDone(room, match)) this.endRound(match);
-  }
-
-  handleSabotage(room: Room, userId: string, sabotageType: SabotageType, targetId: string): void {
-    const match = this.matches.get(room.code);
-    if (!match || match.phase !== "playing" || !match.round) {
-      this.hooks.send(
-        userId,
-        errorMessage("sabotage_unavailable", "Sabotage is only available during a round."),
-      );
-      return;
-    }
-
-    const attacker = room.players.get(userId);
-    const attackerState = match.players.get(userId);
-    if (!attacker || !attackerState) {
-      this.hooks.send(userId, errorMessage("not_in_room", "You are not in this match."));
-      return;
-    }
-    if (attacker.lives <= 0 || attackerState.completedAt !== null) {
-      this.hooks.send(
-        userId,
-        errorMessage("sabotage_unavailable", "You cannot sabotage right now."),
-      );
-      return;
-    }
-    if (attackerState.sabotageUsed) {
-      this.hooks.send(
-        userId,
-        errorMessage("sabotage_unavailable", "You already used sabotage this round."),
-      );
-      return;
-    }
-    if (targetId === userId) {
-      this.hooks.send(userId, errorMessage("sabotage_blocked", "You cannot target yourself."));
-      return;
-    }
-
-    const target = room.players.get(targetId);
-    const targetState = match.players.get(targetId);
-    if (!target || !targetState || target.lives <= 0) {
-      this.hooks.send(userId, errorMessage("sabotage_blocked", "That player cannot be targeted."));
-      return;
-    }
-
-    const now = this.now();
-    attackerState.sabotageUsed = true;
-    const duration = EFFECT_DURATION_MS[sabotageType];
-    const endsAt = now + duration;
-
-    if (sabotageType === "memoryLeak") {
-      const cost = MEMORY_LEAK_COST_PER_DIFFICULTY * match.round.difficulty;
-      const before = target.score;
-      targetState.roundPoints = Math.max(0, targetState.roundPoints - cost);
-      target.score = targetState.baseScore + targetState.roundPoints;
-      bumpRoom(room, now);
-      this.hooks.broadcast(room, {
-        v: PROTOCOL_VERSION,
-        type: "sabotageApplied",
-        sabotageType,
-        byId: userId,
-        targetId,
-        endsAt: now,
-      });
-      this.broadcastScore(room, match, targetId, target.score - before, "memory_leak");
-      this.hooks.roomChanged(room);
-      return;
-    }
-
-    const existing = targetState.effects.findIndex(
-      (effect) => effect.sabotageType === sabotageType,
-    );
-    const effect: ActiveEffect = { sabotageType, byId: userId, endsAt };
-    if (existing >= 0) targetState.effects[existing] = effect;
-    else targetState.effects.push(effect);
-
-    this.hooks.broadcast(room, {
-      v: PROTOCOL_VERSION,
-      type: "sabotageApplied",
-      sabotageType,
-      byId: userId,
-      targetId,
-      endsAt,
-    });
+    if (this.allPlayersAnswered(room, match)) this.endQuestion(match);
   }
 
   /** A seat was removed (leave or reconnect grace expired). */
@@ -360,7 +257,7 @@ export class MatchManager {
     const match = this.matches.get(room.code);
     if (!match) return;
 
-    match.players.delete(userId);
+    match.active?.answers.delete(userId);
     if (match.phase === "matchEnd" || room.players.size === 0) return;
 
     // A four-player match cannot meaningfully continue with an empty seat.
@@ -368,8 +265,8 @@ export class MatchManager {
       this.finishMatch(match);
       return;
     }
-    if (match.phase === "playing" && this.allPlayersDone(room, match, userId)) {
-      this.endRound(match);
+    if (match.phase === "playing" && this.allPlayersAnswered(room, match)) {
+      this.endQuestion(match);
     }
   }
 
@@ -377,34 +274,24 @@ export class MatchManager {
   resume(room: Room, userId: string): void {
     const match = this.matches.get(room.code);
     if (!match) return;
-    const now = this.now();
 
     if (match.phase === "countdown" && match.countdownStartsAt !== null) {
       this.hooks.send(userId, {
         v: PROTOCOL_VERSION,
         type: "countdown",
-        roundIndex: match.roundIndex,
         startsAt: match.countdownStartsAt,
         durationMs: this.countdownMs,
       });
       return;
     }
 
-    if (match.phase === "playing" && match.round) {
-      this.hooks.send(userId, this.roundStartMessage(match.round));
-      this.hooks.send(userId, this.scoreUpdateMessage(room, match, userId, 0, "resync"));
-      const state = match.players.get(userId);
-      for (const effect of state?.effects ?? []) {
-        if (effect.endsAt <= now) continue;
-        this.hooks.send(userId, {
-          v: PROTOCOL_VERSION,
-          type: "sabotageApplied",
-          sabotageType: effect.sabotageType,
-          byId: effect.byId,
-          targetId: userId,
-          endsAt: effect.endsAt,
-        });
-      }
+    if (match.phase === "playing" && match.active) {
+      this.hooks.send(userId, this.questionStartMessage(match.active));
+      return;
+    }
+
+    if (match.phase === "reveal" && match.lastQuestionEnd) {
+      this.hooks.send(userId, match.lastQuestionEnd);
       return;
     }
 
@@ -438,29 +325,33 @@ export class MatchManager {
     return { matches: this.matches.size, playing };
   }
 
-  private beginCountdown(match: MatchState, roundIndex: number): void {
+  private buildDeck(room: Room): QuizQuestion[] {
+    if (this.deckFactory) return this.deckFactory(room, this.recent.snapshot());
+    const random = createRng(`${room.code}:${room.createdAt}:${room.difficulty}`);
+    return buildDeck({
+      difficulty: room.difficulty,
+      random,
+      recent: this.recent.snapshot(),
+    });
+  }
+
+  private beginCountdown(match: MatchState): void {
     const room = match.room;
     if (this.matches.get(room.code) !== match) return;
-    if (room.players.size < 2) {
-      this.finishMatch(match);
-      return;
-    }
-    if (roundIndex >= ROUND_COUNT) {
-      this.finishMatch(match);
-      return;
-    }
-    if (![...room.players.values()].some((player) => player.lives > 0)) {
+    if (room.players.size < MAX_PLAYERS) {
       this.finishMatch(match);
       return;
     }
 
     const now = this.now();
     match.phase = "countdown";
-    match.roundIndex = roundIndex;
-    match.round = null;
+    match.questionIndex = 0;
+    match.active = null;
+    match.lastQuestionEnd = null;
 
     room.phase = "countdown";
-    room.round = null;
+    room.question = null;
+    room.questionIndex = 0;
     bumpRoom(room, now);
     this.hooks.roomChanged(room);
 
@@ -469,124 +360,121 @@ export class MatchManager {
     this.hooks.broadcast(room, {
       v: PROTOCOL_VERSION,
       type: "countdown",
-      roundIndex,
       startsAt,
       durationMs: this.countdownMs,
     });
 
     match.transitionTimer = this.schedule(match, this.countdownMs, () => {
       match.transitionTimer = null;
-      this.startRound(match);
+      this.startQuestion(match);
     });
   }
 
-  private startRound(match: MatchState): void {
+  private startQuestion(match: MatchState): void {
     const room = match.room;
-    if (this.matches.get(room.code) !== match || match.phase !== "countdown") return;
+    if (this.matches.get(room.code) !== match) return;
+    if (match.phase !== "countdown" && match.phase !== "reveal") return;
+    if (match.questionIndex >= QUESTION_COUNT) {
+      this.finishMatch(match);
+      return;
+    }
 
-    const index = match.roundIndex;
-    const kind = ROUND_KINDS[index];
-    if (!kind) {
+    const question = match.deck[match.questionIndex];
+    if (!question) {
       this.finishMatch(match);
       return;
     }
 
     const now = this.now();
-    const difficulty = this.difficultyFor(room);
-    const timeLimitMs = this.timeLimitOverrideMs ?? timeLimitFor(kind, difficulty);
-    const runtime = createRoundRuntime({
-      id: `${room.code}-R${index + 1}`,
-      index,
-      kind,
-      seed: this.seedFactory(room.code, index, kind),
-      difficulty,
-      startsAt: now,
-      timeLimitMs,
-    });
+    const timeLimitMs = Math.max(
+      1,
+      this.questionTimeLimitOverrideMs ?? QUESTION_TIME_LIMITS_MS[question.difficulty],
+    );
+    const startsAt = now;
+    const endsAt = now + timeLimitMs;
 
     match.phase = "playing";
-    match.round = runtime;
-    match.completionOrder = [];
     match.countdownStartsAt = null;
-    match.roundSummaries.push({
-      index: runtime.index,
-      kind: runtime.kind,
-      difficulty: runtime.difficulty,
-      startsAt: runtime.startsAt,
-      endsAt: runtime.endsAt,
+    match.lastQuestionEnd = null;
+    match.active = {
+      question,
+      index: match.questionIndex,
+      startsAt,
+      endsAt,
+      timeLimitMs,
+      answers: new Map(),
+    };
+    match.questionSummaries.push({
+      index: match.questionIndex,
+      questionId: question.id,
+      topic: question.topic,
+      difficulty: question.difficulty,
+      startsAt,
+      endsAt,
     });
 
-    for (const state of match.players.values()) {
-      state.progress = createInitialProgress(runtime);
-      state.roundPoints = 0;
-      state.completedAt = null;
-      state.sabotageUsed = false;
-      state.effects = [];
-    }
+    for (const player of room.players.values()) player.answered = false;
 
     room.phase = "playing";
-    room.round = {
-      id: runtime.id,
-      index,
-      kind,
-      startsAt: runtime.startsAt,
-      endsAt: runtime.endsAt,
-      timeLimitMs: runtime.timeLimitMs,
-    };
+    room.questionIndex = match.questionIndex;
+    room.question = this.publicQuestion(match.active);
     bumpRoom(room, now);
     this.hooks.roomChanged(room);
-    this.hooks.broadcast(room, this.roundStartMessage(runtime));
+    this.hooks.broadcast(room, this.questionStartMessage(match.active));
 
-    match.roundTimeout = this.schedule(match, timeLimitMs, () => {
-      match.roundTimeout = null;
-      this.endRound(match);
+    match.questionTimer = this.schedule(match, timeLimitMs, () => {
+      match.questionTimer = null;
+      this.endQuestion(match);
     });
   }
 
-  private endRound(match: MatchState): void {
+  private endQuestion(match: MatchState): void {
     const room = match.room;
     if (this.matches.get(room.code) !== match || match.phase !== "playing") return;
-    const round = match.round;
-    if (!round) return;
+    const active = match.active;
+    if (!active) return;
 
-    this.clearTimer(match, match.roundTimeout);
-    match.roundTimeout = null;
+    this.clearTimer(match, match.questionTimer);
+    match.questionTimer = null;
 
     const now = this.now();
-    const ranked = this.rankPlayers(room, match);
-    ranked.forEach((player, position) => {
-      player.placement = position + 1;
-      const state = match.players.get(player.userId);
-      if (state) {
-        state.baseScore += state.roundPoints;
-        state.roundPoints = 0;
-        player.score = state.baseScore;
-      }
-    });
+    const results = this.buildResults(room, match);
+    const ranked = this.rankPlayers(room);
+    const lastQuestion = active.index >= QUESTION_COUNT - 1;
+    const nextQuestionStartsAt = lastQuestion ? null : now + this.revealMs;
 
-    match.phase = "roundEnd";
-    match.countdownStartsAt = null;
-    room.phase = "roundEnd";
-    room.round = null;
+    const message: QuestionEndMessage = {
+      v: PROTOCOL_VERSION,
+      type: "questionEnd",
+      questionId: active.question.id,
+      questionIndex: active.index,
+      questionCount: QUESTION_COUNT,
+      topic: active.question.topic,
+      difficulty: active.question.difficulty,
+      correctIndex: active.question.answer,
+      explanation: active.question.explanation,
+      results,
+      standings: this.standings(room, ranked),
+      nextQuestionStartsAt,
+    };
+    match.lastQuestionEnd = message;
+    match.phase = "reveal";
+
+    for (const player of room.players.values()) player.answered = false;
+    room.phase = "reveal";
+    room.question = null;
     bumpRoom(room, now);
     this.hooks.roomChanged(room);
+    this.hooks.broadcast(room, message);
 
-    const lastRound = round.index >= ROUND_COUNT - 1;
-    const nextRoundStartsAt = lastRound ? null : now + this.roundEndMs + this.countdownMs;
-    this.hooks.broadcast(room, {
-      v: PROTOCOL_VERSION,
-      type: "roundEnd",
-      roundId: round.id,
-      roundIndex: round.index,
-      kind: round.kind,
-      standings: this.standings(room),
-      nextRoundStartsAt,
-    });
-
-    match.transitionTimer = this.schedule(match, this.roundEndMs, () => {
+    match.transitionTimer = this.schedule(match, this.revealMs, () => {
       match.transitionTimer = null;
-      if (lastRound) this.finishMatch(match);
-      else this.beginCountdown(match, round.index + 1);
+      if (lastQuestion) {
+        this.finishMatch(match);
+      } else {
+        match.questionIndex += 1;
+        this.startQuestion(match);
+      }
     });
   }
 
@@ -594,28 +482,20 @@ export class MatchManager {
     const room = match.room;
     if (this.matches.get(room.code) !== match || match.phase === "matchEnd") return;
 
-    this.clearTimer(match, match.roundTimeout);
+    this.clearTimer(match, match.questionTimer);
     this.clearTimer(match, match.transitionTimer);
-    match.roundTimeout = null;
+    match.questionTimer = null;
     match.transitionTimer = null;
 
     const now = this.now();
-    const ranked = this.rankPlayers(room, match);
-    ranked.forEach((player, position) => {
-      player.placement = position + 1;
-      const state = match.players.get(player.userId);
-      if (state) {
-        state.baseScore += state.roundPoints;
-        state.roundPoints = 0;
-        player.score = state.baseScore;
-      }
-    });
-
+    const ranked = this.rankPlayers(room);
     match.phase = "matchEnd";
-    match.round = null;
+    match.active = null;
     match.countdownStartsAt = null;
+    match.lastQuestionEnd = null;
+
     room.phase = "matchEnd";
-    room.round = null;
+    room.question = null;
     bumpRoom(room, now);
     this.hooks.roomChanged(room);
 
@@ -638,6 +518,7 @@ export class MatchManager {
         name: player.name,
         isGuest: player.isGuest,
         score: player.score,
+        correctCount: player.correctCount,
         placement: player.placement ?? MAX_PLAYERS,
         ratingBefore,
         ratingAfter,
@@ -654,7 +535,7 @@ export class MatchManager {
       roomCode: room.code,
       startedAt: match.startedAt,
       endedAt: now,
-      rounds: match.roundSummaries.map((round) => ({ ...round })),
+      questions: match.questionSummaries.map((question) => ({ ...question })),
       players: completionPlayers,
       ratingDeltas: match.ratingDeltas.map((entry) => ({ ...entry })),
     });
@@ -662,166 +543,85 @@ export class MatchManager {
     this.hooks.broadcast(room, {
       v: PROTOCOL_VERSION,
       type: "matchEnd",
-      standings: this.standings(room),
+      standings: this.standings(room, ranked),
       ratingDeltas: match.ratingDeltas,
     });
   }
 
-  private handleWrongMove(
-    room: Room,
-    player: RoomPlayer,
-    state: PlayerMatchState,
-    match: MatchState,
-    userId: string,
-    reason: string | undefined,
-    explanation: string | undefined,
-  ): void {
-    const now = this.now();
-    const roundId = match.round?.id ?? "";
-    player.streak = 0;
-    const hadLife = player.lives > 0;
-    if (hadLife) player.lives = Math.max(0, player.lives - 1);
-
-    bumpRoom(room, now);
-    this.sendMoveResult(
-      userId,
-      roundId,
-      false,
-      reason ?? "Invalid move",
-      explanation ?? "That move is not valid. Streak reset.",
-      undefined,
-      hadLife,
-    );
-    this.broadcastScore(room, match, userId, 0, "wrong_move");
-    this.hooks.roomChanged(room);
-
-    if (this.allPlayersDone(room, match)) this.endRound(match);
-  }
-
-  private sendMoveResult(
-    userId: string,
-    roundId: string,
-    ok: boolean,
-    reason?: string,
-    explanation?: string,
-    scoreDelta?: number,
-    lifeLost?: boolean,
-  ): void {
-    const message: ServerMessage = {
-      v: PROTOCOL_VERSION,
-      type: "moveResult",
-      roundId,
-      ok,
-      ...(reason ? { reason: truncate(reason, 200) } : {}),
-      ...(explanation ? { explanation: truncate(explanation, 500) } : {}),
-      ...(scoreDelta !== undefined ? { scoreDelta } : {}),
-      ...(lifeLost !== undefined ? { lifeLost } : {}),
+  private publicQuestion(active: ActiveQuestion) {
+    return {
+      id: active.question.id,
+      index: active.index,
+      topic: active.question.topic,
+      difficulty: active.question.difficulty,
+      startsAt: active.startsAt,
+      endsAt: active.endsAt,
+      timeLimitMs: active.timeLimitMs,
     };
-    this.hooks.send(userId, message);
   }
 
-  private roundStartMessage(runtime: RoundRuntime): ServerMessage {
+  private questionStartMessage(active: ActiveQuestion): ServerMessage {
     return {
       v: PROTOCOL_VERSION,
-      type: "roundStart",
-      roundId: runtime.id,
-      roundIndex: runtime.index,
-      kind: runtime.kind,
-      puzzle: publicPuzzle(runtime),
-      startsAt: runtime.startsAt,
-      endsAt: runtime.endsAt,
-      timeLimitMs: runtime.timeLimitMs,
+      type: "questionStart",
+      questionId: active.question.id,
+      questionIndex: active.index,
+      questionCount: QUESTION_COUNT,
+      topic: active.question.topic,
+      difficulty: active.question.difficulty,
+      prompt: active.question.prompt,
+      options: [...active.question.options],
+      startsAt: active.startsAt,
+      endsAt: active.endsAt,
+      timeLimitMs: active.timeLimitMs,
     };
   }
 
-  private scoreUpdateMessage(
-    room: Room,
-    match: MatchState,
-    actorId: string,
-    delta: number,
-    reason: string,
-  ): ServerMessage {
-    const players = [...room.players.values()]
+  private buildResults(room: Room, match: MatchState): AnswerResult[] {
+    const active = match.active;
+    if (!active) return [];
+    return [...room.players.values()]
       .sort((a, b) => a.seat - b.seat)
       .map((player) => {
-        const state = match.players.get(player.userId);
+        const stored = active.answers.get(player.userId);
+        if (!stored) player.streak = 0;
         return {
-          id: player.userId,
+          playerId: player.userId,
+          choiceIndex: stored?.choiceIndex ?? null,
+          correct: stored?.correct ?? false,
+          scoreDelta: stored?.scoreDelta ?? 0,
           score: player.score,
-          roundScore: state?.roundPoints ?? 0,
           streak: player.streak,
-          delta: player.userId === actorId ? delta : 0,
+          correctCount: player.correctCount,
         };
       });
-    return { v: PROTOCOL_VERSION, type: "scoreUpdate", players, reason };
   }
 
-  private broadcastScore(
-    room: Room,
-    match: MatchState,
-    actorId: string,
-    delta: number,
-    reason: string,
-  ): void {
-    this.hooks.broadcast(room, this.scoreUpdateMessage(room, match, actorId, delta, reason));
+  private allPlayersAnswered(room: Room, match: MatchState): boolean {
+    if (!match.active || room.players.size === 0) return false;
+    return [...room.players.values()].every((player) => match.active?.answers.has(player.userId));
   }
 
-  private completionBonus(round: RoundRuntime, place: number, now: number): number {
-    const remaining = Math.max(0, round.endsAt - now);
-    const ratio = round.timeLimitMs > 0 ? remaining / round.timeLimitMs : 0;
-    const placeBonus = COMPLETION_PLACE_BONUS[place - 1] ?? 0;
-    return (
-      Math.round(
-        COMPLETION_BASE_PER_DIFFICULTY * round.difficulty +
-          ratio * COMPLETION_BASE_PER_DIFFICULTY * round.difficulty,
-      ) +
-      placeBonus * round.difficulty
-    );
-  }
-
-  private applyComplexityTax(state: PlayerMatchState, points: number, now: number): number {
-    const taxed = state.effects.some(
-      (effect) => effect.sabotageType === "complexityTax" && effect.endsAt > now,
-    );
-    return taxed ? Math.floor(points / 2) : points;
-  }
-
-  private allPlayersDone(room: Room, match: MatchState, ignoreUserId?: string): boolean {
-    const players = [...room.players.values()].filter((player) => player.userId !== ignoreUserId);
-    if (players.length === 0) return false;
-    return players.every((player) => {
-      if (player.lives <= 0) return true;
-      const state = match.players.get(player.userId);
-      return state ? state.completedAt !== null : true;
-    });
-  }
-
-  private rankPlayers(room: Room, match: MatchState): RoomPlayer[] {
-    return [...room.players.values()].sort((a, b) => {
+  private rankPlayers(room: Room): RoomPlayer[] {
+    const ranked = [...room.players.values()].sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      const aFinished = match.players.get(a.userId)?.completedAt ?? Number.POSITIVE_INFINITY;
-      const bFinished = match.players.get(b.userId)?.completedAt ?? Number.POSITIVE_INFINITY;
-      if (aFinished !== bFinished) return aFinished - bFinished;
+      if (b.correctCount !== a.correctCount) return b.correctCount - a.correctCount;
       return a.seat - b.seat;
     });
+    ranked.forEach((player, position) => {
+      player.placement = position + 1;
+    });
+    return ranked;
   }
 
-  private standings(room: Room): PublicStanding[] {
-    return [...room.players.values()]
-      .sort((a, b) => (a.placement ?? MAX_PLAYERS) - (b.placement ?? MAX_PLAYERS))
-      .map((player) => ({
-        playerId: player.userId,
-        name: player.name,
-        score: player.score,
-        placement: player.placement ?? MAX_PLAYERS,
-      }));
-  }
-
-  private difficultyFor(room: Room): ReturnType<typeof difficultyFromRating> {
-    const players = [...room.players.values()];
-    if (players.length === 0) return difficultyFromRating(0);
-    const average = players.reduce((sum, player) => sum + player.rating, 0) / players.length;
-    return difficultyFromRating(average);
+  private standings(room: Room, ranked = this.rankPlayers(room)): PublicStanding[] {
+    return ranked.map((player) => ({
+      playerId: player.userId,
+      name: player.name,
+      score: player.score,
+      correctCount: player.correctCount,
+      placement: player.placement ?? MAX_PLAYERS,
+    }));
   }
 
   private schedule(match: MatchState, delayMs: number, run: () => void): NodeJS.Timeout {
@@ -846,7 +646,7 @@ export class MatchManager {
   private cancelTimers(match: MatchState): void {
     for (const timer of match.timers) clearTimeout(timer);
     match.timers.clear();
-    match.roundTimeout = null;
+    match.questionTimer = null;
     match.transitionTimer = null;
   }
 }

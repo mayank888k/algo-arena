@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { CSSProperties } from "react";
 
-import { ROUND_META, ROUND_ORDER } from "../lib/game";
+import { TOPIC_META, TOPIC_ORDER } from "../lib/quiz";
 import { cn } from "../lib/format";
 import { useGame } from "../state/GameContext";
 import { ConnectionBadge } from "../components/ConnectionBadge";
@@ -83,21 +83,21 @@ export function AuthScreen() {
         <h1 className="auth__headline">
           Outthink.
           <br />
-          Out-code.
+          Outpace.
           <br />
-          <span>Outlast.</span>
+          <span>Outscore.</span>
         </h1>
         <p className="auth__lede">
-          A live 4-player arena for data structures and algorithms. Five rounds, three lives, and
-          one sabotage per round. No quizzes — you actually perform the algorithm.
+          A live 4-player tech quiz across DSA, databases, SQL, networks, operating systems, and
+          agentic AI. Twenty questions, one deck, zero eliminations — speed and streaks decide it.
         </p>
 
         <div className="auth__rounds">
-          {ROUND_ORDER.map((kind) => {
-            const meta = ROUND_META[kind];
+          {TOPIC_ORDER.map((topic) => {
+            const meta = TOPIC_META[topic];
             return (
               <span
-                key={kind}
+                key={topic}
                 className="round-pill"
                 style={{ "--accent": meta.accent } as CSSProperties}
               >
@@ -114,12 +114,12 @@ export function AuthScreen() {
             <span>players</span>
           </div>
           <div>
-            <strong>5</strong>
-            <span>rounds</span>
+            <strong>20</strong>
+            <span>questions</span>
           </div>
           <div>
-            <strong>45s</strong>
-            <span>board cache</span>
+            <strong>6</strong>
+            <span>subjects</span>
           </div>
           <div>
             <strong>Elo</strong>
@@ -136,7 +136,7 @@ export function AuthScreen() {
         </div>
         <div className="auth__float auth__float--two">
           <SparkIcon size={16} />
-          <span>Fog of War deployed</span>
+          <span>Hard deck loaded · 18s each</span>
         </div>
       </section>
 

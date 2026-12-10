@@ -41,7 +41,7 @@ async function seedRatings(
       roomCode: "SEED01",
       startedAt: endedAt - 1,
       endedAt,
-      rounds: [],
+      questions: [],
       players: [],
     },
     updates.map((update) => ({

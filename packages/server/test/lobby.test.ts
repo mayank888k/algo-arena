@@ -88,7 +88,9 @@ describe("room lobby", () => {
       phase: "lobby",
       maxPlayers: MAX_PLAYERS,
       allReady: false,
-      round: null,
+      difficulty: "mixed",
+      question: null,
+      questionIndex: 0,
     });
     expect(hostRoom.players).toHaveLength(2);
     expect(hostRoom.players[0]).toMatchObject({ name: "P1", isHost: true });
@@ -138,7 +140,8 @@ describe("room lobby", () => {
       expect(roomOf(guest).players.every((player) => player.ready)).toBe(true);
     }
     const countdown = await guests[0]!.client.next("countdown");
-    expect(countdown.roundIndex).toBe(0);
+    expect(countdown.durationMs).toBeGreaterThan(0);
+    expect(countdown.startsAt).toBeGreaterThan(0);
   });
 
   it("transfers host on leave and closes an empty room", async () => {

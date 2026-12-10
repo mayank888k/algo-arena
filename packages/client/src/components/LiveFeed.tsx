@@ -13,7 +13,7 @@ export function LiveFeed() {
         </span>
       </header>
       {items.length === 0 ? (
-        <p className="feed__empty">Sabotage and round events appear here.</p>
+        <p className="feed__empty">Question results and score swings appear here.</p>
       ) : (
         <ul className="feed__list">
           {items.map((item) => (

@@ -1,7 +1,7 @@
 import { MongoClient, MongoServerError } from "mongodb";
 import type { Collection } from "mongodb";
 
-import type { RoundKind } from "@algo-arena/shared";
+import type { QuizDifficulty, QuizTopic } from "@algo-arena/shared";
 
 export interface UserRecord {
   userId: string;
@@ -29,16 +29,18 @@ export interface MatchPlayerRecord {
   name: string;
   isGuest: boolean;
   score: number;
+  correctCount: number;
   placement: number;
   ratingBefore: number;
   ratingAfter: number;
   delta: number;
 }
 
-export interface MatchRoundRecord {
+export interface MatchQuestionRecord {
   index: number;
-  kind: RoundKind;
-  difficulty: number;
+  questionId: string;
+  topic: QuizTopic;
+  difficulty: QuizDifficulty;
   startsAt: number;
   endsAt: number;
 }
@@ -48,7 +50,7 @@ export interface MatchRecord {
   roomCode: string;
   startedAt: number;
   endedAt: number;
-  rounds: MatchRoundRecord[];
+  questions: MatchQuestionRecord[];
   players: MatchPlayerRecord[];
 }
 
@@ -281,7 +283,7 @@ export class MongoPersistence implements Persistence {
       roomCode: match.roomCode,
       startedAt: match.startedAt,
       endedAt: match.endedAt,
-      rounds: match.rounds,
+      questions: match.questions,
       players: match.players,
     };
     await this.matchCollection().insertOne(doc);

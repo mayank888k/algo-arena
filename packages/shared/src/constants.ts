@@ -1,14 +1,11 @@
 /** Wire-protocol version. Bump whenever a message shape changes incompatibly. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 export const GAME_NAME = "Algo Arena";
 
-/** A match is exactly four players and five rounds. */
+/** A match is exactly four players and twenty questions. */
 export const MAX_PLAYERS = 4;
-export const ROUND_COUNT = 5;
-
-/** Every player starts a match with three lives; a wrong move costs one. */
-export const MAX_LIVES = 3;
+export const QUESTION_COUNT = 20;
 
 /** Room codes are 6 uppercase alphanumeric characters (no ambiguous glyphs). */
 export const ROOM_CODE_LENGTH = 6;
@@ -35,19 +32,27 @@ export const MAX_MESSAGE_BYTES = 8 * 1024;
 export const LEADERBOARD_SIZE = 100;
 export const LEADERBOARD_REFRESH_MS = 45_000;
 
-/** The five round kinds, in play order. */
-export const ROUND_KINDS = ["maze", "stack", "tree", "dp", "sort"] as const;
-export type RoundKind = (typeof ROUND_KINDS)[number];
+/** The six subjects every match can draw from. */
+export const QUIZ_TOPICS = ["dsa", "databases", "sql", "networks", "os", "agentic_ai"] as const;
+export type QuizTopic = (typeof QUIZ_TOPICS)[number];
 
-export const SABOTAGE_TYPES = ["fogOfWar", "memoryLeak", "hintShield", "complexityTax"] as const;
-export type SabotageType = (typeof SABOTAGE_TYPES)[number];
+export const QUIZ_DIFFICULTIES = ["easy", "medium", "hard"] as const;
+export type QuizDifficulty = (typeof QUIZ_DIFFICULTIES)[number];
 
-export type Topic = "graphs" | "stacks_queues" | "trees" | "dp" | "sorting";
+/** Mixed is the default; a host may lock the lobby to one fixed level. */
+export const MATCH_DIFFICULTIES = ["mixed", ...QUIZ_DIFFICULTIES] as const;
+export type MatchDifficulty = (typeof MATCH_DIFFICULTIES)[number];
+export const DEFAULT_MATCH_DIFFICULTY: MatchDifficulty = "mixed";
 
-export const ROUND_TOPICS: Record<RoundKind, Topic> = {
-  maze: "graphs",
-  stack: "stacks_queues",
-  tree: "trees",
-  dp: "dp",
-  sort: "sorting",
+/** Server-authoritative answer window. Easy questions give less reading time. */
+export const QUESTION_TIME_LIMITS_MS: Record<QuizDifficulty, number> = {
+  easy: 12_000,
+  medium: 15_000,
+  hard: 18_000,
 };
+
+/** How long the correct answer and explanation stay on screen between questions. */
+export const QUESTION_REVEAL_MS = 5_000;
+
+/** Initial "get ready" countdown before question one. */
+export const MATCH_COUNTDOWN_MS = 3_000;

@@ -199,10 +199,10 @@ describe("connection hardening", () => {
   });
 });
 
-describe("round placeholders", () => {
-  it("rejects moves and sabotage until a round is active", async () => {
+describe("answer placeholders", () => {
+  it("rejects an answer until a question is active", async () => {
     const { url } = await setup();
-    const { client, userId } = await connectGuest(url, "Player");
+    const { client } = await connectGuest(url, "Player");
     track(client);
 
     client.send({ v: PROTOCOL_VERSION, type: "createRoom" });
@@ -210,31 +210,23 @@ describe("round placeholders", () => {
 
     client.send({
       v: PROTOCOL_VERSION,
-      type: "submitMove",
-      roundId: "round-1",
-      move: { node: 3 },
+      type: "answer",
+      questionId: "q-1",
+      choiceIndex: 1,
     });
-    expect((await client.next("error")).code).toBe("round_not_active");
-
-    client.send({
-      v: PROTOCOL_VERSION,
-      type: "useSabotage",
-      sabotageType: "fogOfWar",
-      targetId: userId,
-    });
-    expect((await client.next("error")).code).toBe("sabotage_unavailable");
+    expect((await client.next("error")).code).toBe("question_not_active");
   });
 
-  it("requires room membership for moves", async () => {
+  it("requires room membership for answers", async () => {
     const { url } = await setup();
     const { client } = await connectGuest(url, "Loner");
     track(client);
 
     client.send({
       v: PROTOCOL_VERSION,
-      type: "submitMove",
-      roundId: "round-1",
-      move: { node: 1 },
+      type: "answer",
+      questionId: "q-1",
+      choiceIndex: 1,
     });
     expect((await client.next("error")).code).toBe("not_in_room");
   });

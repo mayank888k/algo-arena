@@ -9,9 +9,23 @@ function sampleMatch(overrides: Partial<MatchRecord> = {}): MatchRecord {
     roomCode: "ABCDEF",
     startedAt: 1_000,
     endedAt: 9_000,
-    rounds: [
-      { index: 0, kind: "maze", difficulty: 2, startsAt: 1_000, endsAt: 3_000 },
-      { index: 1, kind: "stack", difficulty: 2, startsAt: 3_000, endsAt: 5_000 },
+    questions: [
+      {
+        index: 0,
+        questionId: "dsa-easy-001",
+        topic: "dsa",
+        difficulty: "easy",
+        startsAt: 1_000,
+        endsAt: 13_000,
+      },
+      {
+        index: 1,
+        questionId: "sql-medium-004",
+        topic: "sql",
+        difficulty: "medium",
+        startsAt: 13_000,
+        endsAt: 28_000,
+      },
     ],
     players: [
       {
@@ -19,6 +33,7 @@ function sampleMatch(overrides: Partial<MatchRecord> = {}): MatchRecord {
         name: "Ada",
         isGuest: false,
         score: 400,
+        correctCount: 3,
         placement: 1,
         ratingBefore: 1_200,
         ratingAfter: 1_216,
@@ -29,6 +44,7 @@ function sampleMatch(overrides: Partial<MatchRecord> = {}): MatchRecord {
         name: "Grace",
         isGuest: false,
         score: 200,
+        correctCount: 1,
         placement: 2,
         ratingBefore: 1_200,
         ratingAfter: 1_205,

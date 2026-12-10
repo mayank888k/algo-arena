@@ -15,7 +15,7 @@ export function TopBar({ onLeaderboard }: { onLeaderboard?: () => void }) {
         </span>
         <span className="brand-text">
           <strong>Algo Arena</strong>
-          <small>perform, don&apos;t memorize</small>
+          <small>think fast, score faster</small>
         </span>
       </div>
 
