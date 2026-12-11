@@ -242,8 +242,8 @@ export function HomeScreen() {
             </p>
             <div className="profile-card__stats">
               <span>
-                <strong>2-8</strong>
-                <small>players</small>
+                <strong>Live</strong>
+                <small>multiplayer</small>
               </span>
               <span>
                 <strong>20</strong>
@@ -332,8 +332,7 @@ export function HomeScreen() {
               <span>01</span>
               <h4>Gather rivals</h4>
               <p>
-                Two or more players ready up. The host picks mixed, easy, medium, or hard before the
-                deck locks.
+                Players ready up. The host picks mixed, easy, medium, or hard before the deck locks.
               </p>
             </div>
             <div>

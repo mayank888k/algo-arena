@@ -105,7 +105,7 @@ export function LobbyScreen() {
   const readyCount = room.players.filter((player) => player.ready).length;
   const connectedCount = room.players.filter((player) => player.connected).length;
   const seats = Array.from({ length: room.maxPlayers }, (_, seat) => players[seat] ?? null);
-  const pipCount = Math.max(players.length, 4);
+  const pipCount = Math.max(players.length, MIN_PLAYERS);
   const difficulty = MATCH_DIFFICULTY_META[room.difficulty];
 
   async function copyLink() {

@@ -118,8 +118,8 @@ export function AuthScreen() {
 
         <div className="auth__proof">
           <div>
-            <strong>4</strong>
-            <span>players</span>
+            <strong>Multiplayer</strong>
+            <span>live quiz</span>
           </div>
           <div>
             <strong>20</strong>
