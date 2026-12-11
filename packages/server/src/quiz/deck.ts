@@ -82,6 +82,21 @@ function poolFor(
   return bank.filter((question) => question.topic === topic && question.difficulty === difficulty);
 }
 
+/**
+ * Randomize option order per match so the correct letter cannot be predicted.
+ * The bank authors lean heavily on option A; shuffling makes every slot equally
+ * likely while keeping the same correct text and explanation.
+ */
+function shuffleOptions(question: QuizQuestion, random: () => number): QuizQuestion {
+  const order = shuffle(
+    question.options.map((_, index) => index),
+    random,
+  );
+  const options = order.map((index) => question.options[index]) as [string, string, string, string];
+  const answer = order.indexOf(question.answer) as QuizQuestion["answer"];
+  return { ...question, options, answer };
+}
+
 export function buildDeck(options: BuildDeckOptions): QuizQuestion[] {
   const bank = options.bank ?? QUESTION_BANK;
   const recent = options.recent ?? new Set<string>();
@@ -110,7 +125,7 @@ export function buildDeck(options: BuildDeckOptions): QuizQuestion[] {
     const fresh = candidates.filter((question) => !recent.has(question.id));
     const chosen = pick(fresh.length > 0 ? fresh : candidates, options.random);
     used.add(chosen.id);
-    deck.push(chosen);
+    deck.push(shuffleOptions(chosen, options.random));
   }
 
   return deck;

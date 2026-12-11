@@ -105,6 +105,24 @@ describe("deck sampler", () => {
     expect(one.map((question) => question.id)).not.toEqual(three.map((question) => question.id));
   });
 
+  it("shuffles options so the correct letter is not always A", () => {
+    const byId = new Map(QUESTION_BANK.map((question) => [question.id, question]));
+    const seen = new Set<number>();
+    for (let seed = 0; seed < 40; seed += 1) {
+      const deck = buildDeck({ difficulty: "mixed", random: createRng(`letters-${seed}`) });
+      for (const question of deck) {
+        const source = byId.get(question.id);
+        expect(source).toBeDefined();
+        if (!source) continue;
+        // Same four choices, just reordered, and the correct text still matches.
+        expect([...question.options].sort()).toEqual([...source.options].sort());
+        expect(question.options[question.answer]).toBe(source.options[source.answer]);
+        seen.add(question.answer);
+      }
+    }
+    expect([...seen].sort()).toEqual([0, 1, 2, 3]);
+  });
+
   it("never repeats a question inside one deck", () => {
     for (let seed = 0; seed < 20; seed += 1) {
       const deck = buildDeck({ difficulty: "mixed", random: createRng(`fuzz-${seed}`) });

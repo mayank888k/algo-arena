@@ -210,8 +210,7 @@ describe("match lifecycle", () => {
   it("keeps live scores frozen until the question ends", async () => {
     const { guests } = await startReadyMatch({ matchQuestionTimeLimitMs: 2_000 });
     const host = guests[0];
-    const other = guests[1];
-    if (!host || !other) throw new Error("missing guests");
+    if (!host) throw new Error("missing host");
     const question = testDeck()[0];
     if (!question) throw new Error("missing question");
 
@@ -230,7 +229,7 @@ describe("match lifecycle", () => {
     expect(during.room.players.find((player) => player.id === host.userId)?.score).toBe(0);
 
     // Once everyone has answered the question ends and totals are applied.
-    sendAnswer(other, question, false);
+    for (const guest of guests.slice(1)) sendAnswer(guest, question, false);
     const end = await host.client.next("questionEnd", 2_000);
     expect(end.results.find((result) => result.playerId === host.userId)?.score).toBeGreaterThan(0);
 
